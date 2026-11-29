@@ -42,18 +42,6 @@ conda activate exonview3d
 
 Conda keeps the Python dependencies from the `conda-forge` channel; ExonView3D itself comes from this repository through pip.
 
-Manage the environment:
-
-```bash
-conda env update -f environment.yml --prune     # update after the file changes
-pip install --upgrade --force-reinstall --no-deps \
-    "git+https://github.com/theprathameshh/ExonView3D.git"   # pull the latest ExonView3D only
-conda deactivate                                # leave the environment
-conda env remove -n exonview3d                  # delete it
-```
-
-If the repository is private, the `curl` download and the pip step in `environment.yml` both need access. Clone the repository with your credentials instead, and use an SSH URL in the pip line if needed.
-
 Equivalent manual steps, without the file:
 
 ```bash
@@ -75,8 +63,6 @@ pip install "git+https://github.com/theprathameshh/ExonView3D.git"
 ```bash
 pipx install "git+https://github.com/theprathameshh/ExonView3D.git"
 ```
-
-For a private repository, use an SSH URL (`git+ssh://git@github.com/theprathameshh/ExonView3D.git`) or authenticate git as usual. To pin a version, append `@<tag-or-commit>` to the URL. To upgrade, add `--upgrade`.
 
 Check the installation and your network access:
 
