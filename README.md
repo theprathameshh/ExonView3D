@@ -54,7 +54,7 @@ pip install "git+https://github.com/theprathameshh/ExonView3D.git"
 
 ```bash
 python3 -m venv exonview3d-env
-source exonview3d-env/bin/activate          # Windows: exonview3d-env\Scripts\activate
+source exonview3d-env/bin/activate          
 pip install "git+https://github.com/theprathameshh/ExonView3D.git"
 ```
 
