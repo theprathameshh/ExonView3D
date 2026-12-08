@@ -1,4 +1,4 @@
-ENACTdb annotation of TP53 NP_000537.3 (real ENACTdb record, no structure evaluation)
+ENACTdb annotation of TP53 NP_000537.3 (ENACTdb record, no structure evaluation)
 
 Exons of NP_000537.3
 EXON          PROTEIN  AA  STATUS  COV%  ID%  STRUCTURE (label_asym:seq)  COLOUR
