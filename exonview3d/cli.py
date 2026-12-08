@@ -71,7 +71,7 @@ def build_parser():
         description="Start the local web viewer (Mol*) and open it in "
                     "your browser.",
     )
-    serve.add_argument("--gene", help="NCBI Gene ID to load on start.")
+    serve.add_argument("--gene", help="Gene name or NCBI Gene ID to load on start.")
     serve.add_argument("--transcript", help="Transcript to select on start.")
     serve.add_argument(
         "--host", default="127.0.0.1",
@@ -84,6 +84,14 @@ def build_parser():
     serve.add_argument(
         "--no-browser", action="store_true",
         help="Do not open a browser window automatically.",
+    )
+    serve.add_argument(
+        "--no-echo", action="store_true",
+        help="Do not print the mapping tables of each search in the terminal.",
+    )
+    serve.add_argument(
+        "--pdb-eval", type=int, default=3,
+        help="PDB candidates evaluated automatically per isoform (default: 3).",
     )
     serve.set_defaults(func=cmd_serve)
 
@@ -104,6 +112,28 @@ def build_parser():
     )
     gene.set_defaults(func=cmd_gene)
 
+    mapc = sub.add_parser(
+        "map",
+        parents=[common],
+        help="Stepwise RefSeq -> UniProt -> PDBe -> AlphaFold mapping in the terminal.",
+        description="Map every RefSeq isoform of a gene to UniProt isoforms (pairwise "
+                    "alignment), then to PDB entries (PDBe/SIFTS) and AlphaFold DB, and "
+                    "optionally classify the exons of one isoform on a structure.",
+    )
+    mapc.add_argument("gene", help="Gene name (TP53) or NCBI Gene ID (7157).")
+    mapc.add_argument("--organism", default="Homo sapiens",
+                      help="Organism (default: Homo sapiens).")
+    mapc.add_argument("-t", "--isoform",
+                      help="RefSeq isoform to analyse in detail (exon table).")
+    mapc.add_argument("--pdb", help="PDB id to evaluate for --isoform (default: best candidate).")
+    mapc.add_argument("--chain", help="Chain of --pdb.")
+    mapc.add_argument("--evaluate", default="3",
+                      help="PDB candidates to evaluate for --isoform: a number or 'all' (default: 3).")
+    mapc.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
+    mapc.add_argument("--tsv", metavar="FILE",
+                      help="Also write the step table (one row per isoform) as TSV.")
+    mapc.set_defaults(func=cmd_map)
+
     check = sub.add_parser(
         "check",
         parents=[common],
@@ -123,24 +153,38 @@ def make_service(args):
     )
 
 
+def make_pipeline(args, echo=True):
+
+    from .pipeline import MappingService
+
+    return MappingService(
+        cache_dir=args.cache_dir,
+        ca_bundle=resolve_ca_bundle(args.ca_bundle),
+        timeout=args.timeout,
+        pdb_eval=getattr(args, "pdb_eval", 3),
+        echo=(lambda text: print(text, flush=True)) if echo else None,
+    )
+
+
 # ----------------------------------------------------------------------
 # serve
 # ----------------------------------------------------------------------
 
 def cmd_serve(args):
 
-    if _static_file("app.js") is None or _static_file("index.html") is None:
+    if _static_file("molstar.js") is None or _static_file("index.html") is None:
         raise ExonViewError(
-            "The bundled web interface (exonview3d/web/static/app.js) is "
+            "The bundled web interface (exonview3d/web/static/molstar.js) is "
             "missing.",
             hint="Reinstall the package, or build it from a source checkout: "
                  "see 'Developing' in the README.",
         )
 
     service = make_service(args)
+    pipeline = make_pipeline(args, echo=not args.no_echo)
 
     try:
-        server = create_server(service, args.host, args.port)
+        server = create_server(service, args.host, args.port, pipeline=pipeline)
     except OSError as error:
         raise ExonViewError(
             f"Could not listen on {args.host}:{args.port} ({error.strerror}).",
@@ -359,6 +403,72 @@ def _print_transcript(service, args, detail):
 
 
 # ----------------------------------------------------------------------
+# map
+# ----------------------------------------------------------------------
+
+def cmd_map(args):
+
+    from .report import format_exons, format_gene_mapping, format_structures
+
+    pipeline = make_pipeline(args, echo=False)
+
+    mapping = pipeline.gene_mapping(args.gene, args.organism)
+
+    structures = detail = evaluation = None
+
+    if args.isoform:
+
+        gene_id = mapping["gene"]["gene_id"]
+        evaluate = args.evaluate if args.evaluate == "all" else int(args.evaluate)
+
+        detail = pipeline.isoform_detail(gene_id, args.isoform)
+        structures = pipeline.structures(gene_id, args.isoform, evaluate=evaluate)
+
+        if args.pdb:
+            evaluation = pipeline.evaluate(gene_id, args.isoform, "pdb", args.pdb, args.chain)
+        elif structures["selected"]:
+            sel = structures["selected"]
+            evaluation = pipeline.evaluate(
+                gene_id, args.isoform,
+                "pdb" if sel["source"] == "pdb" else "alphafold", sel["id"], sel["chain"])
+
+    if args.json:
+        print(json.dumps({"mapping": mapping, "structures": structures,
+                          "isoform": detail, "evaluation": evaluation}, indent=2))
+    else:
+        print(format_gene_mapping(mapping))
+        if structures:
+            print(format_structures(structures))
+        if detail:
+            print(format_exons(detail, evaluation))
+        else:
+            print("\nExon table for one isoform:  exonview3d map "
+                  f"{args.gene} --isoform <REFSEQ>")
+
+    if args.tsv:
+        import csv
+
+        with open(args.tsv, "w", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t")
+            writer.writerow(["refseq", "aa", "exons", "enactdb_uniprot", "uniprot_declared", "uniprot_best",
+                             "step1_identity", "step1_coverage", "step1", "pdb_chains", "best_pdb",
+                             "step2", "af_model", "af_identity", "af_coverage", "step3", "structure"])
+            for r in mapping["isoforms"]:
+                s1, s2, s3 = r["step1"], r["step2"], r["step3"]
+                b1, b2, b3 = s1.get("best") or {}, s2.get("best") or {}, s3.get("best") or {}
+                writer.writerow([
+                    r["transcript_id"], r["protein_length"], r["number_of_exons"],
+                    r.get("enact_uniprot_id") or "", (s1.get("declared") or {}).get("uniprot_isoform", ""),
+                    b1.get("accession", ""), b1.get("identity", ""), b1.get("coverage", ""), s1["status"],
+                    s2.get("count", ""), f"{b2['pdb_id']}:{b2['chain_id']}" if b2 else "", s2["status"],
+                    b3.get("model_id", ""), b3.get("identity", ""), b3.get("coverage", ""), s3["status"],
+                    r["structure"]["source"] or "none"])
+        print(f"\nWrote {args.tsv}")
+
+    return 0
+
+
+# ----------------------------------------------------------------------
 # check
 # ----------------------------------------------------------------------
 
@@ -372,6 +482,8 @@ def cmd_check(args):
         ("AlphaFold DB", lambda: service.alphafold.http.get(
             f"{service.alphafold.BASE_URL}/P04637"
         )),
+        ("PDBe", lambda: make_pipeline(args, echo=False).pdbe.best_structures("P04637")),
+        ("NCBI Gene", lambda: make_pipeline(args, echo=False).resolve("TP53")),
     ]
 
     failures = 0

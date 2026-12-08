@@ -11,7 +11,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .errors import ExonViewError
@@ -23,26 +23,36 @@ ROUTE_TRANSCRIPT = re.compile(r"^/api/gene/([^/]+)/transcript/([^/]+)/?$")
 ROUTE_STRUCTURE = re.compile(
     r"^/api/gene/([^/]+)/transcript/([^/]+)/structure\.cif$"
 )
-ROUTE_ASSET = re.compile(r"^/assets/([A-Za-z0-9._-]+)$")
+V3 = "/api/v3"
+ROUTE_V3_GENE = re.compile(r"^/api/v3/gene/?$")
+ROUTE_V3_ISOFORM = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/?$")
+ROUTE_V3_STRUCTURES = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/structures/?$")
+ROUTE_V3_EVALUATE = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/evaluate/?$")
+ROUTE_V3_FILE = re.compile(r"^/api/v3/structure/(pdb|af)/([A-Za-z0-9_\-]+)\.cif$")
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
 
 def _static_file(name):
-    """Return the bytes of a bundled static file, or None."""
+    """Return the bytes of a bundled static file (nested paths allowed), or None."""
+
+    parts = [p for p in str(name).split("/") if p]
+
+    if not parts or any(p in (".", "..") or "\\" in p or "\x00" in p for p in parts):
+        return None
 
     try:
         return (
             resources.files("exonview3d")
-            .joinpath("web", "static", name)
+            .joinpath("web", "static", *parts)
             .read_bytes()
         )
-    except (FileNotFoundError, NotADirectoryError, OSError):
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, OSError):
         return None
 
 
-def make_handler(service):
+def make_handler(service, pipeline=None):
 
     class Handler(BaseHTTPRequestHandler):
 
@@ -99,7 +109,9 @@ def make_handler(service):
 
         def do_GET(self):
 
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            self.query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
 
             try:
                 self._route(path)
@@ -128,33 +140,19 @@ def make_handler(service):
                 self._send(200, body, "text/html; charset=utf-8")
                 return
 
-            match = ROUTE_ASSET.match(path)
-
-            if match:
-
-                name = match.group(1)
-                body = _static_file(name)
-
-                if body is None:
-                    self._json(
-                        {"error": {"code": "not_found",
-                                   "message": "File not found."}},
-                        404,
-                    )
-                    return
-
-                content_type = (
-                    mimetypes.guess_type(name)[0] or "application/octet-stream"
-                )
-
-                self._send(200, body, content_type)
-                return
-
             if path == "/api/health":
                 self._json({"status": "ok", "version": __version__})
                 return
 
-            match = ROUTE_STRUCTURE.match(path)
+            if pipeline is not None and path.startswith(V3 + "/"):
+                self._route_v3(path)
+                return
+
+            if path.startswith("/api/") and service is None:
+                self._json({"error": {"code": "not_found", "message": "Unknown API endpoint."}}, 404)
+                return
+
+            match = ROUTE_STRUCTURE.match(path) if service else None
 
             if match:
 
@@ -172,7 +170,7 @@ def make_handler(service):
                 )
                 return
 
-            match = ROUTE_TRANSCRIPT.match(path)
+            match = ROUTE_TRANSCRIPT.match(path) if service else None
 
             if match:
 
@@ -195,7 +193,7 @@ def make_handler(service):
                 self._json(result)
                 return
 
-            match = ROUTE_GENE.match(path)
+            match = ROUTE_GENE.match(path) if service else None
 
             if match:
                 self._json(service.search_gene(unquote(match.group(1))))
@@ -209,10 +207,63 @@ def make_handler(service):
                 )
                 return
 
+            body = _static_file(path.lstrip("/"))
+
+            if body is not None:
+                self._send(
+                    200, body,
+                    mimetypes.guess_type(path)[0] or "application/octet-stream",
+                )
+                return
+
             self._json(
                 {"error": {"code": "not_found", "message": "Not found."}},
                 404,
             )
+
+        def _route_v3(self, path):
+
+            q = self.query
+
+            if path == V3 + "/organisms":
+                from .organisms import organism_list
+                self._json({"organisms": organism_list()})
+                return
+
+            if ROUTE_V3_GENE.match(path):
+                from .organisms import DEFAULT_ORGANISM
+                self._json(pipeline.gene_mapping(
+                    q.get("q", ""), q.get("organism", DEFAULT_ORGANISM)))
+                return
+
+            match = ROUTE_V3_STRUCTURES.match(path)
+            if match:
+                gene_id, tid = map(unquote, match.groups())
+                self._json(pipeline.structures(gene_id, tid, evaluate=q.get("evaluate")))
+                return
+
+            match = ROUTE_V3_EVALUATE.match(path)
+            if match:
+                gene_id, tid = map(unquote, match.groups())
+                self._json(pipeline.evaluate(
+                    gene_id, tid, q.get("source", "pdb"), q.get("id", ""), q.get("chain") or None))
+                return
+
+            match = ROUTE_V3_ISOFORM.match(path)
+            if match:
+                gene_id, tid = map(unquote, match.groups())
+                self._json(pipeline.isoform_detail(gene_id, tid))
+                return
+
+            match = ROUTE_V3_FILE.match(path)
+            if match:
+                source, structure_id = match.groups()
+                file_path = pipeline.structure_file(source, structure_id)
+                self._send(200, file_path.read_bytes(), "chemical/x-mmcif",
+                           {"Content-Disposition": f'inline; filename="{file_path.name}"'})
+                return
+
+            self._json({"error": {"code": "not_found", "message": "Unknown API endpoint."}}, 404)
 
         def _method_not_allowed(self):
             self._json(
@@ -231,10 +282,10 @@ class ViewerServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def create_server(service, host="127.0.0.1", port=8765):
+def create_server(service, host="127.0.0.1", port=8765, pipeline=None):
     """Create (but do not start) the viewer server."""
 
-    return ViewerServer((host, port), make_handler(service))
+    return ViewerServer((host, port), make_handler(service, pipeline))
 
 
 def serve_in_thread(server):

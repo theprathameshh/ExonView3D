@@ -1,0 +1,736 @@
+"""Stepwise mapping pipeline (v0.3).
+
+    gene (symbol or NCBI Gene ID)
+      -> ENACTdb: isoforms (RefSeq), exons, annotation
+      -> step 1  RefSeq isoform -> UniProt isoform   (pairwise alignment; also records
+                 the RefSeq link UniProt declares itself)
+      -> step 2  UniProt isoform -> PDB entries      (PDBe/SIFTS, no alignment)
+      -> step 3  AlphaFold DB check                  (isoforms that failed step 1 or have no PDB entry)
+
+Exons are classified against a structure only when step 1 gives 100 % identity and
+100 % coverage, or when the AlphaFold model is a perfect match.
+"""
+
+import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .alphafold_client import AlphaFoldClient
+from .colours import exon_colours
+from .config import default_cache_dir
+from .enact_client import EnactClient, GeneResolver, validate_gene_id
+from .errors import (
+    DataError, ExonViewError, InvalidInput, StructureUnavailable, TranscriptNotFound,
+)
+from .euid import (
+    decode_euid, parse_counts, parse_domains, parse_secondary_structure,
+)
+from .exon_parser import parse_gene
+from .mapping import (
+    align_stats, classify_exons, identity_position_map, is_perfect, pdb_position_map,
+)
+from .organisms import DEFAULT_ORGANISM, ORGANISMS
+from .pdb_structure import PdbStructureStore
+from .pdbe_client import PdbeClient
+from .uniprot_client import UniProtClient
+
+MAX_UNIPROT_ENTRIES = 6
+MAX_CACHED_GENES = 16
+
+
+def _split_name(name):
+    symbol, _, description = str(name).partition(" ")
+    return symbol, description.strip()
+
+
+def _round(value):
+    return None if value is None else round(float(value), 2)
+
+
+class _GeneState:
+
+    def __init__(self, gene_id, raw, parsed):
+        self.gene_id = gene_id
+        self.raw = raw
+        self.parsed = parsed
+        self.mapping = None
+        self.pdb_candidates = {}      # transcript id -> [PDBe best_structures entries]
+        self.pdb_accession = {}       # transcript id -> UniProt accession used for PDBe
+        self.af = {}                  # transcript id -> {"best": record, "prediction": dict}
+        self.evaluations = {}         # (tid, source, id, chain) -> evaluation
+        self.lock = threading.RLock()
+
+    def transcript(self, transcript_id):
+        for item in self.parsed["transcripts"]:
+            if item["transcript_id"] == transcript_id:
+                return item
+        return None
+
+    def raw_transcript(self, transcript_id):
+        for item in self.raw["trans"]:
+            if item["tId"] == transcript_id:
+                return item
+        return None
+
+
+class MappingService:
+
+    def __init__(self, cache_dir=None, ca_bundle=None, timeout=30, session=None,
+                 pdb_eval=3, echo=None):
+
+        self.cache_dir = Path(cache_dir) if cache_dir else default_cache_dir()
+        self.pdb_eval = max(0, int(pdb_eval))
+        self.echo = echo
+
+        kw = {"ca_bundle": ca_bundle, "timeout": timeout, "session": session}
+
+        self.enact = EnactClient(**kw)
+        self.resolver = GeneResolver(**kw)
+        self.uniprot = UniProtClient(**kw)
+        self.pdbe = PdbeClient(**kw)
+        self.alphafold = AlphaFoldClient(self.cache_dir / "alphafold", ca_bundle=ca_bundle,
+                                         timeout=max(timeout, 60), session=session)
+        self.pdb_store = PdbStructureStore(self.cache_dir / "pdb", ca_bundle=ca_bundle,
+                                           timeout=max(timeout, 60), session=session)
+
+        self._lock = threading.RLock()
+        self._genes = OrderedDict()
+        self._predictions = {}
+        self._af_models = {}
+
+    # ------------------------------------------------------------------
+    # Entry points
+    # ------------------------------------------------------------------
+
+    def resolve(self, query, organism=DEFAULT_ORGANISM):
+        return self.resolver.resolve(query, organism)
+
+    def _state(self, gene_id):
+
+        gene_id = validate_gene_id(gene_id)
+
+        with self._lock:
+
+            if gene_id in self._genes:
+                self._genes.move_to_end(gene_id)
+                return self._genes[gene_id]
+
+            raw = self.enact.get_gene(gene_id)
+
+            try:
+                parsed = parse_gene(raw, strict=False)
+            except (ValueError, KeyError, TypeError) as error:
+                raise DataError(
+                    f"The ENACTdb record for gene {gene_id} could not be interpreted: {error}"
+                ) from error
+
+            state = _GeneState(gene_id, raw, parsed)
+            self._genes[gene_id] = state
+
+            while len(self._genes) > MAX_CACHED_GENES:
+                self._genes.popitem(last=False)
+
+            return state
+
+    # ------------------------------------------------------------------
+    # Gene level: steps 1-3 for every isoform
+    # ------------------------------------------------------------------
+
+    def gene_mapping(self, query, organism=DEFAULT_ORGANISM):
+        """Resolve the gene, then map every RefSeq isoform stepwise."""
+
+        resolved = self.resolve(query, organism)
+        state = self._state(resolved["gene_id"])
+
+        with state.lock:
+            if state.mapping is None:
+                state.mapping = self._build_mapping(state, organism)
+                if self.echo:
+                    from .report import format_gene_mapping
+                    self.echo(format_gene_mapping(state.mapping))
+
+        return {**state.mapping, "resolved": resolved}
+
+    def _build_mapping(self, state, organism):
+
+        raw = state.raw
+        symbol, description = _split_name(raw.get("name", ""))
+        taxid = raw.get("txid") or ORGANISMS.get(organism) or 9606
+
+        gene = {
+            "gene_id": raw.get("entrezid"), "symbol": symbol,
+            "description": description, "organism": raw.get("organism"), "taxid": taxid,
+        }
+
+        pool, pool_error = self._uniprot_pool(state, taxid)
+
+        isoforms = []
+
+        for transcript in state.parsed["transcripts"]:
+            record = {
+                "transcript_id": transcript["transcript_id"],
+                "protein_length": transcript["protein_length"],
+                "number_of_exons": len(transcript["exons"]),
+                "enact_uniprot_id": transcript.get("uniprot_id"),
+            }
+            record["step1"] = self._step1(transcript, pool, pool_error)
+            isoforms.append(record)
+
+        # Step 2 (PDBe) for isoforms that passed step 1: one lookup per distinct accession
+        accessions = {}
+        for record in isoforms:
+            best = record["step1"].get("best")
+            if record["step1"]["status"] == "pass" and best:
+                accessions.setdefault(best["accession"], None)
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = {a: executor.submit(self._pdbe_candidates, a) for a in accessions}
+            for accession, future in futures.items():
+                accessions[accession] = future.result()
+
+        for record in isoforms:
+            tid = record["transcript_id"]
+            best = record["step1"].get("best")
+            if record["step1"]["status"] != "pass" or not best:
+                record["step2"] = {
+                    "status": "skipped",
+                    "message": "Step 1 did not reach 100% identity and 100% coverage.",
+                }
+                continue
+            queried, candidates, error = accessions[best["accession"]]
+            state.pdb_candidates[tid] = candidates
+            state.pdb_accession[tid] = best["accession"]
+            if error:
+                record["step2"] = {"status": "error", "message": error, "accession": best["accession"]}
+            elif not candidates:
+                record["step2"] = {
+                    "status": "none", "accession": best["accession"], "queried": queried,
+                    "count": 0, "message": f"PDBe lists no PDB entry for {best['accession']}.",
+                }
+            else:
+                top = self._ranked(candidates)[0]
+                record["step2"] = {
+                    "status": "available", "accession": best["accession"], "queried": queried,
+                    "count": len(candidates),
+                    "best": {k: top.get(k) for k in ("pdb_id", "chain_id", "coverage", "resolution", "method")},
+                    "message": (f"{len(candidates)} PDB chain mapping(s) from PDBe"
+                                + ("" if queried == best["accession"]
+                                   else f" (queried as {queried}; isoform assignment is verified per entry)")),
+                }
+
+        # Step 3 (AlphaFold DB) as fallback
+        for record in isoforms:
+            needs = record["step1"]["status"] != "pass" or record["step2"]["status"] != "available"
+            record["step3"] = (
+                self._step3(state, state.transcript(record["transcript_id"]), record, pool)
+                if needs else {"status": "skipped", "message": "A PDB entry is available."}
+            )
+            record["structure"] = self._default_source(record)
+
+        summary = {
+            "isoforms": len(isoforms),
+            "uniprot_perfect": sum(r["step1"]["status"] == "pass" for r in isoforms),
+            "with_pdb": sum(r["step2"]["status"] == "available" for r in isoforms),
+            "with_alphafold": sum(r["step3"]["status"] == "available" for r in isoforms),
+        }
+
+        skipped = [
+            {"transcript_id": s["transcript_id"], "message": s["error"]}
+            for s in state.parsed.get("skipped_transcripts", [])
+        ]
+
+        return {
+            "gene": gene,
+            "uniprot_entries": [
+                {"accession": e["accession"], "reviewed": e["reviewed"],
+                 "isoforms": [i["accession"] for i in e["isoforms"]]}
+                for e in pool
+            ],
+            "uniprot_error": pool_error,
+            "isoforms": isoforms,
+            "skipped_transcripts": skipped,
+            "summary": summary,
+        }
+
+    # -- step 1 --------------------------------------------------------
+
+    def _uniprot_pool(self, state, taxid):
+        """UniProt entries (with isoform sequences and RefSeq cross-references) for the gene."""
+
+        accessions, error = [], None
+
+        try:
+            for entry in self.uniprot.gene_entries(state.gene_id, taxid):
+                accessions.append((entry["accession"], entry["reviewed"]))
+        except ExonViewError as exc:
+            error = exc.message
+
+        for transcript in state.parsed["transcripts"]:
+            accession = transcript.get("uniprot_id")
+            if UniProtClient.is_valid_accession(accession):
+                base = UniProtClient.base_accession(accession)
+                if base not in [a for a, _ in accessions]:
+                    accessions.append((base, None))
+
+        accessions.sort(key=lambda item: (item[1] is not True, item[0]))
+        accessions = accessions[:MAX_UNIPROT_ENTRIES]
+
+        def load(item):
+            accession, reviewed = item
+            try:
+                isoforms = self.uniprot.entry_sequences(accession)
+                xrefs = self.uniprot.entry_xrefs(accession)
+                return {"accession": accession, "reviewed": reviewed, "isoforms": isoforms,
+                        "xrefs": xrefs, "error": None}
+            except ExonViewError as exc:
+                return {"accession": accession, "reviewed": reviewed, "isoforms": [],
+                        "xrefs": {"refseq": {}, "pdb": []}, "error": exc.message}
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            pool = list(executor.map(load, accessions))
+
+        errors = [p["error"] for p in pool if p["error"]]
+        if errors and not error:
+            error = errors[0]
+
+        return pool, error
+
+    def _step1(self, transcript, pool, pool_error):
+
+        query = transcript["protein_sequence"]
+        refseq = transcript["transcript_id"].split(".")[0]
+
+        declared = None
+        for entry in pool:
+            for item in entry["xrefs"]["refseq"].get(refseq, []):
+                declared = {**item, "entry": entry["accession"]}
+                break
+            if declared:
+                break
+
+        candidates = []
+        for entry in pool:
+            for iso in entry["isoforms"]:
+                stats = align_stats(query, iso["sequence"])
+                candidates.append({
+                    "accession": iso["accession"], "entry": entry["accession"],
+                    "reviewed": bool(iso.get("reviewed", entry["reviewed"])),
+                    "description": iso.get("description"),
+                    "length": len(iso["sequence"]),
+                    "identity": _round(stats["identity"]), "coverage": _round(stats["coverage"]),
+                    "exact": stats["exact"],
+                })
+
+        def rank(c):
+            declared_hit = bool(declared and UniProtClient.same_isoform(
+                declared["uniprot_isoform"], c["accession"]))
+            canonical = "-" not in c["accession"]
+            return (c["exact"], c["coverage"], c["identity"], declared_hit, c["reviewed"], canonical)
+
+        candidates.sort(key=rank, reverse=True)
+        best = candidates[0] if candidates else None
+
+        if not best:
+            return {
+                "status": "error" if pool_error else "no_uniprot",
+                "declared": declared, "declared_matches": None, "best": None, "candidates": [],
+                "message": pool_error or "UniProt lists no entry for this gene.",
+            }
+
+        perfect = best["identity"] == 100.0 and best["coverage"] == 100.0
+
+        return {
+            "status": "pass" if perfect else "fail",
+            "declared": declared,
+            "declared_matches": (
+                None if not declared
+                else UniProtClient.same_isoform(declared["uniprot_isoform"], best["accession"])
+            ),
+            "best": best,
+            "candidates": candidates[:5],
+            "message": (
+                f"Identical to UniProt {best['accession']}." if perfect
+                else f"Best UniProt match {best['accession']}: identity {best['identity']}%, "
+                     f"coverage {best['coverage']}%."
+            ),
+        }
+
+    # -- step 2 --------------------------------------------------------
+
+    def _pdbe_candidates(self, accession):
+        """Returns (queried_accession, candidates, error)."""
+
+        try:
+            entries = self.pdbe.best_structures(accession)
+            queried = accession
+            base = UniProtClient.base_accession(accession)
+            if not entries and base != accession:
+                entries, queried = self.pdbe.best_structures(base), base
+            return queried, entries, None
+        except ExonViewError as exc:
+            return accession, [], exc.message
+
+    @staticmethod
+    def _ranked(candidates):
+        return sorted(
+            candidates,
+            key=lambda c: (-(c.get("coverage") or 0), c.get("resolution") or 99.0, c["pdb_id"]),
+        )
+
+    # -- step 3 --------------------------------------------------------
+
+    def _predictions_for(self, accession):
+
+        base = AlphaFoldClient.base_accession(accession)
+
+        with self._lock:
+            if base not in self._predictions:
+                self._predictions[base] = self.alphafold.get_predictions(base)
+            return self._predictions[base]
+
+    def _step3(self, state, transcript, record, pool):
+
+        query = transcript["protein_sequence"]
+
+        accessions = []
+        best = record["step1"].get("best")
+        for candidate in (best["accession"] if best else None, record.get("enact_uniprot_id")):
+            if UniProtClient.is_valid_accession(candidate):
+                accessions.append(UniProtClient.base_accession(candidate))
+        accessions += [e["accession"] for e in pool]
+        accessions = list(dict.fromkeys(accessions))[:3]
+
+        if not accessions:
+            return {"status": "none", "message": "No UniProt accession to query AlphaFold DB."}
+
+        models, error = [], None
+
+        for accession in accessions:
+            try:
+                for prediction in self._predictions_for(accession):
+                    stats = align_stats(query, prediction.get("sequence") or "")
+                    models.append({
+                        "model_id": prediction.get("modelEntityId"),
+                        "accession": prediction.get("uniprotAccession"),
+                        "version": prediction.get("latestVersion"),
+                        "identity": _round(stats["identity"]), "coverage": _round(stats["coverage"]),
+                        "exact": stats["exact"], "prediction": prediction,
+                    })
+            except ExonViewError as exc:
+                error = exc.message
+
+        if not models:
+            return {
+                "status": "error" if error else "none",
+                "message": error or "AlphaFold DB has no prediction for " + ", ".join(accessions) + ".",
+            }
+
+        models.sort(key=lambda m: (m["exact"], m["coverage"], m["identity"]), reverse=True)
+        top = models[0]
+
+        for model in models:
+            self._af_models[model["model_id"]] = model["prediction"]
+
+        shown = {k: v for k, v in top.items() if k != "prediction"}
+        perfect = top["identity"] == 100.0 and top["coverage"] == 100.0
+
+        if perfect:
+            state.af[record["transcript_id"]] = top
+
+        return {
+            "status": "available" if perfect else "mismatch",
+            "best": shown,
+            "message": (
+                f"AlphaFold model {top['model_id']} matches exactly." if perfect
+                else f"Closest AlphaFold model {top['model_id']}: identity {top['identity']}%, "
+                     f"coverage {top['coverage']}% (not coloured)."
+            ),
+        }
+
+    @staticmethod
+    def _default_source(record):
+
+        if record["step2"]["status"] == "available":
+            return {"source": "pdb", "message": "PDB structure (chosen after evaluating candidates)."}
+        if record["step3"]["status"] == "available":
+            return {"source": "alphafold", "message": "AlphaFold DB model (fallback)."}
+        return {"source": None, "message": "No structure with a perfect sequence match."}
+
+    # ------------------------------------------------------------------
+    # Isoform level
+    # ------------------------------------------------------------------
+
+    def _isoform_record(self, state, transcript_id):
+
+        transcript_id = str(transcript_id).strip()
+        transcript = state.transcript(transcript_id)
+
+        if transcript is None:
+            for stub in state.parsed.get("skipped_transcripts", []):
+                if stub["transcript_id"] == transcript_id:
+                    raise DataError(
+                        f"The exon annotation for {transcript_id} could not be interpreted: {stub['error']}")
+            raise TranscriptNotFound(
+                f"Transcript {transcript_id} is not part of gene {state.gene_id}.",
+                hint="Choose one of the transcripts listed for this gene.")
+
+        return transcript
+
+    def isoform_detail(self, gene_id, transcript_id):
+        """Everything ENACTdb provides about an isoform and its exons."""
+
+        state = self._state(gene_id)
+        transcript = self._isoform_record(state, transcript_id)
+        raw_tx = state.raw_transcript(transcript_id)
+        raw = state.raw
+
+        symbol, description = _split_name(raw.get("name", ""))
+        domain_codes = {d["code"]: d for d in raw.get("domainCod", [])}
+        exon_raw = {e["exId"]: e for e in raw["exonsGenes"]}
+        colours = exon_colours(len(transcript["exons"]))
+        internal = str(raw_tx["id"])
+
+        def for_tx(items, key):
+            for item in items or []:
+                if str(item.get("list_trans_fk")) == internal:
+                    return item.get(key) or ""
+            return ""
+
+        exons = []
+
+        for index, exon in enumerate(transcript["exons"]):
+
+            record = exon_raw.get(exon["exon_id"], {})
+            dom = for_tx(record.get("exonsDom"), "domseq")
+            dis = for_tx(record.get("exonsDis"), "disseq")
+            ssq = for_tx(record.get("exonsSS"), "ssseq")
+            n = max(len(exon["sequence"]), 1)
+
+            exons.append({
+                "index": index,
+                "exon_id": exon["exon_id"],
+                "euid": decode_euid(exon["exon_id"]),
+                "colour": colours[index],
+                "protein_start": exon["start"], "protein_end": exon["end"],
+                "protein_length": exon["length"], "sequence": exon["sequence"],
+                "region_flag": exon["flag"], "coordinate_fields": exon["coordinate_fields"],
+                "genomic": exon["genomic_coordinates"],
+                "weighted_inclusion_frequency": record.get("wef"),
+                "is_parent": record.get("parent"),
+                "splice_site_type_code": record.get("sstype"),
+                "enact_exon_record_id": record.get("id"),
+                "domain_sequence": dom, "disorder_sequence": dis, "secondary_structure_sequence": ssq,
+                "domains": sorted({domain_codes[c]["dId"] for c in set(dom) if c in domain_codes}),
+                "domain_percent": round(100.0 * sum(c != "-" for c in dom) / n, 1) if dom else None,
+                "disorder_percent": round(100.0 * dis.count("D") / n, 1) if dis else None,
+                "helix_percent": round(100.0 * ssq.count("H") / n, 1) if ssq else None,
+                "strand_percent": round(100.0 * ssq.count("E") / n, 1) if ssq else None,
+            })
+
+        return {
+            "gene": {"gene_id": raw.get("entrezid"), "symbol": symbol, "description": description,
+                     "organism": raw.get("organism"), "taxid": raw.get("txid"),
+                     "enact_gene_id": raw.get("id")},
+            "transcript": {
+                "transcript_id": transcript_id,
+                "enact_transcript_id": raw_tx.get("id"),
+                "protein_length": transcript["protein_length"],
+                "number_of_exons": len(transcript["exons"]),
+                "enact_uniprot_id": transcript.get("uniprot_id"),
+                "has_pi": raw_tx.get("pi"),
+                "structured_percent_disordered": raw_tx.get("structured_count_disp"),
+                "structured_percent_secondary": raw_tx.get("structured_count_ssp"),
+                "unique_domains": raw_tx.get("unique_domC"),
+                "total_domains": raw_tx.get("total_domC"),
+                "exon_scopes": parse_counts(raw_tx.get("exonscountUTMRD")),
+                "exon_prevalence": parse_counts(raw_tx.get("exonscountAG")),
+                "domains": parse_domains(raw_tx.get("domains")),
+                "secondary_structure": parse_secondary_structure(raw_tx.get("secondaryStructure")),
+            },
+            "protein": {"length": transcript["protein_length"], "sequence": transcript["protein_sequence"]},
+            "exons": exons,
+        }
+
+    # ------------------------------------------------------------------
+    # Structures for an isoform
+    # ------------------------------------------------------------------
+
+    def structures(self, gene_id, transcript_id, evaluate=None):
+        """PDB candidates (evaluated against the isoform) and the AlphaFold fallback."""
+
+        state = self._state(gene_id)
+        self.gene_mapping(state.gene_id)       # ensures steps 1-3 exist
+        self._isoform_record(state, transcript_id)
+
+        tid = transcript_id
+        candidates = self._ranked(state.pdb_candidates.get(tid, []))
+        limit = len(candidates) if evaluate == "all" else (
+            self.pdb_eval if evaluate is None else int(evaluate))
+
+        # PDBe lists one row per chain; evaluating the first chains is enough to choose
+        todo = candidates[:limit]
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            evaluations = list(executor.map(
+                lambda c: self.evaluate(state.gene_id, tid, "pdb", c["pdb_id"], c["chain_id"], brief=True),
+                todo))
+
+        by_key = {(c["pdb_id"], c["chain_id"]): e for c, e in zip(todo, evaluations)}
+
+        rows = []
+        for candidate in candidates:
+            evaluation = by_key.get((candidate["pdb_id"], candidate["chain_id"]))
+            row = {**candidate, "evaluated": evaluation is not None}
+            if evaluation:
+                row.update({k: evaluation.get(k) for k in (
+                    "status", "message", "coverage_percent", "identity_percent",
+                    "observed_residues", "counts", "pdbe_accession")})
+            rows.append(row)
+
+        usable = [e for e in evaluations if e.get("status") == "ok"]
+        selected = None
+
+        if usable:
+            best = max(usable, key=lambda e: (e["coverage_percent"], e["identity_percent"] or 0.0,
+                                              -(e.get("resolution") or 99.0)))
+            selected = {"source": "pdb", "id": best["id"], "chain": best["chain"]}
+
+        af = state.af.get(tid)
+        af_info = None
+        if af:
+            af_info = {k: v for k, v in af.items() if k != "prediction"}
+            if selected is None:
+                selected = {"source": "alphafold", "id": af["model_id"], "chain": "A"}
+
+        result = {"transcript_id": tid, "pdb": rows, "alphafold": af_info,
+                  "evaluated": len(todo), "selected": selected}
+
+        if self.echo:
+            from .report import format_structures
+            self.echo(format_structures(result))
+
+        return result
+
+    def evaluate(self, gene_id, transcript_id, source, structure_id, chain=None, brief=False):
+        """Classify every exon of an isoform against one structure."""
+
+        state = self._state(gene_id)
+        transcript = self._isoform_record(state, transcript_id)
+        self.gene_mapping(state.gene_id)
+
+        key = (transcript_id, source, str(structure_id).upper(), chain)
+
+        with state.lock:
+            cached = state.evaluations.get(key)
+
+        if cached is None:
+            try:
+                if source == "pdb":
+                    cached = self._evaluate_pdb(state, transcript, structure_id, chain)
+                elif source == "alphafold":
+                    cached = self._evaluate_af(state, transcript, structure_id)
+                else:
+                    raise InvalidInput(f"Unknown structure source '{source}'.")
+            except ExonViewError as exc:
+                cached = {"status": "error", "message": exc.message, "source": source,
+                          "id": str(structure_id).upper(), "chain": chain}
+            with state.lock:
+                state.evaluations[key] = cached
+
+        if brief:
+            return {k: v for k, v in cached.items() if k not in ("exons", "url")}
+
+        return cached
+
+    def _evaluate_pdb(self, state, transcript, pdb_id, chain):
+
+        tid = transcript["transcript_id"]
+        pdb_id = str(pdb_id).upper()
+        accession = state.pdb_accession.get(tid)
+
+        base = {"source": "pdb", "id": pdb_id, "chain": chain, "accession": accession}
+
+        if not accession:
+            return {**base, "status": "not_eligible",
+                    "message": "Step 1 did not give a perfect UniProt match for this isoform."}
+
+        segments_by_accession = self.pdbe.uniprot_segments(pdb_id)
+        keys = [k for k in segments_by_accession if UniProtClient.same_isoform(k, accession)]
+
+        resolution = next((c.get("resolution") for c in state.pdb_candidates.get(tid, [])
+                           if c["pdb_id"] == pdb_id), None)
+        base["resolution"] = resolution
+
+        if not keys:
+            return {**base, "status": "accession_mismatch",
+                    "message": (f"PDBe maps {pdb_id} to {', '.join(segments_by_accession) or 'no UniProt entry'}, "
+                                f"not to {accession}.")}
+
+        segments = [s for k in keys for s in segments_by_accession[k]
+                    if chain is None or s.get("chain_id") == chain]
+
+        if not segments:
+            return {**base, "status": "no_mapping", "pdbe_accession": keys[0],
+                    "message": f"PDBe has no segment of {accession} on chain {chain} of {pdb_id}."}
+
+        entry = self.pdb_store.entry(pdb_id)
+        positions = pdb_position_map(entry, segments, transcript["protein_length"])
+
+        if not positions:
+            return {**base, "status": "no_mapping", "pdbe_accession": keys[0],
+                    "message": "The PDBe segments could not be applied to the structure file."}
+
+        exons, summary = classify_exons(transcript["exons"], transcript["protein_sequence"], positions)
+
+        return {
+            **base, "status": "ok", "pdbe_accession": keys[0], "message": "",
+            "chain_label_asym": sorted({p["asym"] for p in positions.values()}),
+            "coverage_percent": summary["coverage_percent"],
+            "identity_percent": summary["identity_percent"],
+            "observed_residues": summary["observed_residues"],
+            "counts": summary["counts"], "exons": exons,
+            "url": f"/api/v3/structure/pdb/{pdb_id}.cif",
+        }
+
+    def _evaluate_af(self, state, transcript, model_id):
+
+        tid = transcript["transcript_id"]
+        af = state.af.get(tid)
+
+        base = {"source": "alphafold", "id": model_id, "chain": "A"}
+
+        if not af or af["model_id"] != model_id:
+            return {**base, "status": "not_eligible",
+                    "message": "No perfectly matching AlphaFold model for this isoform."}
+
+        positions = identity_position_map(transcript["protein_sequence"])
+        exons, summary = classify_exons(transcript["exons"], transcript["protein_sequence"], positions)
+
+        return {
+            **base, "status": "ok", "message": "", "accession": af["accession"],
+            "coverage_percent": summary["coverage_percent"],
+            "identity_percent": summary["identity_percent"],
+            "observed_residues": summary["observed_residues"],
+            "counts": summary["counts"], "exons": exons,
+            "url": f"/api/v3/structure/af/{model_id}.cif",
+        }
+
+    # ------------------------------------------------------------------
+    # Structure files
+    # ------------------------------------------------------------------
+
+    def structure_file(self, source, structure_id):
+
+        if source == "pdb":
+            return self.pdb_store.path(structure_id)
+
+        if source == "af":
+            prediction = self._af_models.get(structure_id)
+            if prediction is None:
+                raise StructureUnavailable(
+                    f"AlphaFold model {structure_id} is not known yet.",
+                    hint="Search the gene first so that its AlphaFold models are listed.")
+            return self.alphafold.download_structure(prediction, "cif")
+
+        raise InvalidInput(f"Unknown structure source '{source}'.")

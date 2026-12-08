@@ -22,3 +22,11 @@ frontend/node_modules/
 .vscode/
 .idea/
 .DS_Store
+__pycache__/
+*.egg-info/
+build/
+dist/
+venv/
+.venv/
+.pytest_cache/
+frontend/.build/

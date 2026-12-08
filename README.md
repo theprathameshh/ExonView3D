@@ -1,171 +1,94 @@
-# ExonView3D
+# ExonView3D 0.3.0
 
-Explore how a gene's exons are laid out on its protein structure. Enter an NCBI Gene ID, pick a transcript, and ExonView3D shows the AlphaFold model in an interactive [Mol\*](https://molstar.org/) viewer with every exon in its own colour.
-
-- **Gene search** by NCBI Gene ID
-- **Transcript selection** with AlphaFold availability for each transcript
-- **3D viewer** (Mol\*) loading the matching AlphaFold structure
-- **Exon colouring**: one distinct colour per exon
-- **Interactive annotations**: click an exon to highlight and focus it; hover over the structure to see which exon you are on
-- **Information panel**: gene, transcript, UniProt, exon boundaries (protein and genomic), mapping coverage, protein and model details
-- **Graceful errors** for unknown genes, transcripts without a structure, and network or certificate problems
-
-Everything runs locally. No account or API key is needed.
-
-## Requirements
-
-| Requirement | Notes |
-|---|---|
-| Python 3.9 or newer | 3.11 or 3.12 recommended |
-| Conda (Miniconda, Anaconda or Miniforge) | recommended; `environment.yml` creates a ready-made environment |
-| pip and git | to install from a git repository (git is included in the conda environment) |
-| Internet access | to reach ENACTdb, UniProt and AlphaFold DB (data is cached locally afterwards) |
-| A modern web browser with WebGL | Chrome, Edge, Firefox or Safari |
-
-Python dependencies (`requests`, `biopython`) are installed automatically. **Node.js is not needed** to use the tool; the viewer is shipped pre-built.
-
-## Installation
-
-Use an isolated environment so the tool does not interfere with other packages.
-
-### Option 1: conda (recommended)
-
-The repository includes [`environment.yml`](environment.yml), which creates an environment named `exonview3d` with Python 3.11, `git`, `requests` and `biopython`, and installs ExonView3D into it.
-
-```bash
-# Download the environment file (or use it from a clone of this repository)
-curl -O https://raw.githubusercontent.com/theprathameshh/ExonView3D/main/environment.yml
-
-conda env create -f environment.yml
-conda activate exonview3d
-```
-
-Conda keeps the Python dependencies from the `conda-forge` channel; ExonView3D itself comes from this repository through pip.
-
-Equivalent manual steps, without the file:
-
-```bash
-conda create -n exonview3d -c conda-forge python=3.11 git requests biopython pip
-conda activate exonview3d
-pip install "git+https://github.com/theprathameshh/ExonView3D.git"
-```
-
-### Option 2: venv
-
-```bash
-python3 -m venv exonview3d-env
-source exonview3d-env/bin/activate          
-pip install "git+https://github.com/theprathameshh/ExonView3D.git"
-```
-
-### Option 3: pipx (installs the command globally, isolated)
-
-```bash
-pipx install "git+https://github.com/theprathameshh/ExonView3D.git"
-```
-
-Check the installation and your network access:
-
-```bash
-exonview3d --version
-exonview3d check
-```
+Search a gene, map every RefSeq isoform to UniProt isoforms and PDB entries, and colour the structure by exon
+inside the full Mol* viewer. Exon annotation comes from ENACTdb. Everything shown in the panel is also printed
+in the terminal.
 
 ## Quick start
 
-```bash
-exonview3d serve --gene 7157
-```
+    conda env create -f environment.yml && conda activate exonview3d     # or: python -m venv venv && source venv/bin/activate
+    pip install -e .
+    exonview3d serve                          # opens http://127.0.0.1:8765
+    exonview3d serve --gene TP53              # search on start
+    exonview3d map TP53                       # the same stepwise tables, terminal only
+    exonview3d map TP53 --isoform NP_000537.3 # plus structures and the exon table of one isoform
+    exonview3d check                          # tests the connection to ENACTdb, UniProt, PDBe, NCBI, AlphaFold DB
 
-This starts a local server and opens your browser on the viewer with TP53 loaded. Press `Ctrl+C` in the terminal to stop it. Other genes can be searched from the page.
+Behind an institutional proxy with certificate inspection, add `--ca-bundle combined-ca.pem`
+(the bundle must contain your institution's CA and the public CAs).
 
-## Command line
+## What happens when you search a gene
 
-```text
-exonview3d serve  [--gene ID] [--transcript ID] [--host H] [--port N] [--no-browser]
-exonview3d gene   GENE_ID [--transcript ID] [--json]
-exonview3d check
-```
-
-| Command | Purpose |
-|---|---|
-| `serve` | Start the interactive viewer (default address `http://127.0.0.1:8765`, reachable from this computer only). `--port 0` picks a free port. |
-| `gene` | Terminal summary: list transcripts and their AlphaFold availability, or with `--transcript` show exons, coverage and the local structure file. `--json` prints machine-readable output. |
-| `check` | Tests connectivity to ENACTdb, UniProt and AlphaFold DB and suggests fixes. |
-
-Options shared by all commands:
-
-| Option | Environment variable | Meaning |
+| step | what | rule |
 |---|---|---|
-| `--cache-dir DIR` | `EXONVIEW3D_CACHE_DIR` | Where AlphaFold files are cached (default: your per-user cache directory) |
-| `--ca-bundle FILE` | `EXONVIEW3D_CA_BUNDLE` | PEM file with extra CA certificates for HTTPS |
-| `--timeout SECONDS` | | Network timeout (default 30) |
-| `-v`, `--verbose` | | Request logs and tracebacks |
+| 0 | gene name or NCBI Gene ID, organism (Homo sapiens for now) | symbols are resolved through NCBI Gene; ENACTdb is queried by Gene ID |
+| 0 | ENACTdb record | RefSeq isoforms, exons (EUIDs), protein ranges, domains, disorder, secondary structure |
+| 1 | RefSeq isoform to UniProt isoform | pairwise global alignment against every isoform of the gene's UniProt entries (reviewed first). Pass only at **100 % identity and 100 % coverage**. The accession is shown exactly as UniProt gives it (`P04637`, `P04637-2`). The RefSeq link that UniProt itself declares is shown next to it. |
+| 2 | UniProt isoform to PDB | PDBe/SIFTS mapping, **no alignment**. All entries are listed; the top candidates are evaluated and the one with the highest observed coverage, then identity, is chosen. A PDB entry is used only when PDBe maps it to the same UniProt accession (canonical or isoform). |
+| 3 | AlphaFold DB | checked for isoforms that failed step 1 or have no PDB entry; coloured only when the model matches 100 % / 100 %; otherwise listed with identity and coverage |
 
-Examples:
+Coverage is counted against the longer of the two sequences. An isoform that is a sub-sequence of a UniProt isoform
+(for example lacking an exon) therefore does not reach 100 %.
 
-```bash
-exonview3d gene 7157                                  # transcripts of TP53
-exonview3d gene 7157 --transcript NP_001119584.1      # exon table
-exonview3d gene 7157 -t NP_001119584.1 --json > tp53.json
-```
+### Exon status on a structure
 
-## Using the viewer
+Per exon, using the residues observed in the structure (coordinates present) and the RefSeq protein:
 
-1. Type an **NCBI Gene ID** (for example `7157` for TP53) and press Search. Gene IDs can be found at <https://www.ncbi.nlm.nih.gov/gene>.
-2. Choose a **transcript**. A green *AlphaFold ✓* badge means a model whose sequence matches the transcript's protein exactly. Hover a grey badge to see why there is no structure. Tick the filter to hide transcripts without one.
-3. The structure appears with each exon coloured. The **Exons** panel lists every exon with protein range, mapped structure residues, coverage and genomic coordinates.
-4. **Click an exon** (in the list or on the coloured exon bar) to highlight and zoom to it. *Clear selection / reset view* restores the view.
-5. **Hover over the structure** to see the residue and the exon it belongs to; the matching exon card is highlighted.
+| status | rule | opacity |
+|---|---|---|
+| complete | every residue observed and identical | 100 % |
+| partial | some residues observed, but not all or not all identical | 60 % |
+| missing | no residue observed | 10 % |
 
-A transcript without a structure still shows its exon table; only the 3D view is replaced by an explanation.
+A missing exon has no atoms, so it is not drawn in 3D. It stays visible in the panel (track, sequence, table) at 10 %.
+Residues of the analysed chain outside any exon are drawn grey (35 %); other chains are a faint grey context.
+The rule lives in `exonview3d/mapping.py` (`classify_exons`) if you want to change it.
 
-## How it works
+### Colours
 
-```text
-Gene ID --> ENACTdb (transcripts, exons) --> protein reconstruction and validation
-        --> UniProt accession(s) --> AlphaFold DB predictions
-        --> exact sequence match per transcript --> download mmCIF
-        --> residue mapping (protein position -> structure residue)
-        --> exon -> residue segments --> Mol* component per exon
-```
+Every exon gets its own colour, for any number of exons: the palette of v0.2.0 (golden-angle hues with alternating
+lightness) never runs out. Beyond roughly 20 exons neighbouring hues become hard to tell apart by eye, so use the
+exon number, the EUID column, or hover to identify an exon.
 
-- Exon and transcript data come from [ENACTdb](https://www.iscbglab.in/enactdb/). Each transcript's protein is rebuilt from its exons and checked for complete, non-overlapping coverage.
-- A structure is offered **only when an AlphaFold model's sequence equals the transcript's protein exactly**. This includes UniProt isoform models (for example `P04637-4`), so a transcript can have a structure even when ENACTdb lists no UniProt accession for it. Transcripts with no exact match are never mapped onto a different protein.
-- When UniProt is reachable, the protein is also compared with the UniProt reference sequence and the result is shown in the panel.
-- Downloaded AlphaFold files are cached, so repeat visits are fast and AlphaFold metadata is reused if the service is briefly unreachable.
+## The panel (left of Mol*)
 
-## Troubleshooting
+* Search box with organism list and example genes.
+* **Mapping table**: one row per RefSeq isoform, with step 1 (UniProt isoform, declared link, status, identity/coverage),
+  step 2 (PDBe), step 3 (AlphaFold DB) and the structure that will be used. Click a row to open the isoform.
+  Filter, "with a structure only", and TSV export.
+* **Isoform**: everything ENACTdb provides (UniProt id, exon scopes, prevalence, disorder, secondary structure, Pfam domains).
+  `prev` / `next` walk through the isoforms.
+* **Structures**: every PDB chain PDBe lists, with method, resolution, PDBe coverage, and for evaluated entries
+  observed coverage, identity, and complete/partial/missing counts. `show` loads one; `evaluate all` evaluates the rest.
+* **Sequence and exons**: exon track, the protein sequence with every residue coloured by exon at the status opacity
+  (dotted = not observed), and the exon table (EUID, range, status, coverage, identity, prevalence, inclusion frequency,
+  disorder, domains). `info` shows the decoded EUID blocks, coordinates, and the per-exon domain/disorder/secondary
+  structure strings. Click an exon to select and focus it in 3D; hover in either direction to highlight.
 
-**`ssl_error` / "could not verify the server certificate".** Some networks, or servers with an incomplete certificate chain, fail verification. Obtain the missing CA certificate(s), concatenate them with your trusted bundle into a PEM file, and pass it:
+The Mol* controls on the right (components, measurements, representations, selection tools) work on the coloured structure.
 
-```bash
-exonview3d serve --ca-bundle ca.pem
-# or
-export EXONVIEW3D_CA_BUNDLE=/path/to/ca.pem
-```
-Make sure you update the path 
+## Is every RefSeq isoform in UniProt?
 
-`REQUESTS_CA_BUNDLE` is also honoured. Run `exonview3d check` to see which service is failing.
+Not necessarily, and the tool reports it per isoform instead of assuming it. UniProt cross-references RefSeq proteins
+and records which UniProt isoform a RefSeq protein corresponds to, but that list is not complete, and sequences can
+differ by version. In the TP53 record that ENACTdb returned for the tests, 2 of 15 isoforms list a UniProt accession
+(both the canonical P04637). Step 1 therefore does not rely on the declared link: it aligns the RefSeq protein to all
+isoforms and shows the declared link beside the result (`≠` marks a disagreement).
 
-**"Could not connect" / timeouts.** Check your connection, proxy settings (`HTTPS_PROXY`), or raise `--timeout`.
+## TP53 example
 
-**"Gene … was not found in ENACTdb".** ENACTdb covers a subset of NCBI genes. Check the ID or try another gene.
+See `examples/tp53/README.md`.
 
-**A transcript shows "No structure".** The badge tooltip gives the reason: no UniProt accession, no AlphaFold model, or no model with an identical sequence.
+## Rebuilding the front end
 
-**Port already in use.** Use `--port 0` or another `--port`.
+The viewer in `exonview3d/web/static/` is prebuilt. To change the panel: `./frontend/build.sh` (Node 22 or newer).
 
-**The 3D view is blank.** Make sure WebGL is enabled in your browser and graphics drivers are up to date.
+## Verification status
 
-**Security note.** The server binds to `127.0.0.1` by default. Using `--host 0.0.0.0` exposes the viewer to your network; it serves public data only, but do so deliberately.
-
-
-## Data sources and acknowledgements
-
-- [ENACTdb](https://www.iscbglab.in/enactdb/) for gene, transcript and exon annotation
-- [UniProt](https://www.uniprot.org/) for reference protein sequences
-- [AlphaFold Protein Structure Database](https://alphafold.ebi.ac.uk/) for predicted structures
-- [Mol\*](https://molstar.org/) for molecular visualisation
-
-Please follow the terms of use and citation requirements of each resource.
+* 54 automated tests pass (`pytest`), including the full pipeline on the real TP53 ENACTdb and AlphaFold records with
+  fabricated UniProt, PDBe and PDB responses, and the web panel running in jsdom against the live server.
+* The extension compiles against Mol* v5.13.1 and the viewer bundle builds.
+* **Not tested here:** live calls to UniProt, PDBe, NCBI, AlphaFold DB, and rendering in a real browser (the build
+  environment had no network access to them and no browser). These parts rest on the documented API formats:
+  `isoformId` in UniProt RefSeq cross-references, PDBe `mappings/best_structures` and `mappings/uniprot` fields, the
+  PDBe mmCIF download URL. Run `exonview3d check`, then `exonview3d map TP53`, and send the output if a step looks wrong.

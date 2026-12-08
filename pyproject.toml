@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "exonview3d"
 dynamic = ["version"]
-description = "Explore exon organisation on AlphaFold protein structures in an interactive Mol* viewer."
+description = "Exon-resolved protein structures in Mol*: gene search, RefSeq/UniProt/PDBe/AlphaFold mapping, ENACTdb exon annotation."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
@@ -32,7 +32,7 @@ version = { attr = "exonview3d.__version__" }
 include = ["exonview3d*"]
 
 [tool.setuptools.package-data]
-exonview3d = ["web/static/*"]
+exonview3d = ["web/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

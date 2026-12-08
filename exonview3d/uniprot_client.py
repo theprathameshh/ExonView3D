@@ -21,7 +21,18 @@ class UniProtClient:
             accept="text/plain",
         )
 
+        self.json_http = HttpClient(
+            "UniProt",
+            ca_bundle=ca_bundle,
+            timeout=timeout,
+            session=session,
+            accept="application/json",
+        )
+
         self.cache = {}
+        self._sequences = {}
+        self._xrefs = {}
+        self._gene_entries = {}
 
     @staticmethod
     def is_valid_accession(accession):
@@ -167,3 +178,174 @@ class UniProtClient:
             "length_difference": comparison["length_difference"],
             "protein_name": record["protein_name"],
         }
+
+
+    # ------------------------------------------------------------------
+    # Isoform-aware lookups (v0.3)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def base_accession(accession):
+        """P04637-2 -> P04637."""
+
+        return str(accession).strip().split("-")[0]
+
+    @staticmethod
+    def normalise(accession):
+        """P04637-1 and P04637 are the same (canonical) sequence."""
+
+        text = str(accession).strip()
+
+        return text[:-2] if text.endswith("-1") else text
+
+    @classmethod
+    def same_isoform(cls, first, second):
+        return cls.normalise(first) == cls.normalise(second)
+
+    @staticmethod
+    def parse_multi_fasta(text):
+        """Yield dicts {accession, entry_name, description, reviewed, sequence}."""
+
+        records = []
+        header, chunks = None, []
+
+        def flush():
+            if header is None:
+                return
+            parts = header.split(" ", 1)
+            ids = parts[0].split("|")
+            if len(ids) >= 3:
+                db, accession, entry_name = ids[0], ids[1], ids[2]
+            else:
+                db, accession, entry_name = "", parts[0], ""
+            description = parts[1].split(" OS=")[0].strip() if len(parts) > 1 else ""
+            records.append({
+                "accession": accession,
+                "entry_name": entry_name,
+                "description": description,
+                "reviewed": db == "sp",
+                "sequence": "".join(chunks).upper(),
+            })
+
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                flush()
+                header, chunks = line[1:], []
+            else:
+                chunks.append(line)
+
+        flush()
+
+        return [r for r in records if r["sequence"]]
+
+    def gene_entries(self, gene_id, taxid):
+        """UniProtKB entries for an NCBI Gene ID: [{accession, reviewed}], reviewed first."""
+
+        key = (str(gene_id), int(taxid))
+
+        if key in self._gene_entries:
+            return self._gene_entries[key]
+
+        response = self.json_http.get(
+            f"{self.BASE_URL}/search",
+            params={
+                "query": f"xref:geneid-{gene_id} AND organism_id:{taxid}",
+                "fields": "accession",
+                "format": "json",
+                "size": 100,
+            },
+            allow_404=True,
+        )
+
+        entries = []
+
+        if response is not None:
+            try:
+                for item in response.json().get("results", []):
+                    entries.append({
+                        "accession": item["primaryAccession"],
+                        "reviewed": "reviewed" in item.get("entryType", "").lower()
+                        and "unreviewed" not in item.get("entryType", "").lower(),
+                    })
+            except (ValueError, KeyError, AttributeError) as error:
+                raise UpstreamError("UniProt returned an unexpected response.") from error
+
+        entries.sort(key=lambda e: (not e["reviewed"], e["accession"]))
+        self._gene_entries[key] = entries
+
+        return entries
+
+    def entry_sequences(self, accession):
+        """Canonical sequence plus every isoform of an entry, accessions as UniProt gives them."""
+
+        accession = self.base_accession(accession)
+
+        if accession in self._sequences:
+            return self._sequences[accession]
+
+        response = self.http.get(
+            f"{self.BASE_URL}/search",
+            params={
+                "query": f"accession:{accession}",
+                "includeIsoform": "true",
+                "format": "fasta",
+                "size": 500,
+            },
+            allow_404=True,
+        )
+
+        records = self.parse_multi_fasta(response.text) if response is not None else []
+        records = [r for r in records if self.base_accession(r["accession"]) == accession]
+
+        if not records:
+            single = self.get_record(accession)
+            if single:
+                records = [{
+                    "accession": accession, "entry_name": "",
+                    "description": single["protein_name"] or "", "reviewed": None,
+                    "sequence": single["sequence"],
+                }]
+
+        self._sequences[accession] = records
+
+        return records
+
+    def entry_xrefs(self, accession):
+        """RefSeq (with UniProt isoform id) and PDB cross-references of an entry."""
+
+        accession = self.base_accession(accession)
+
+        if accession in self._xrefs:
+            return self._xrefs[accession]
+
+        response = self.json_http.get(
+            f"{self.BASE_URL}/{accession}",
+            params={"fields": "accession,xref_refseq,xref_pdb"},
+            allow_404=True,
+        )
+
+        refseq, pdb = {}, []
+
+        if response is not None:
+            try:
+                entry = response.json()
+            except ValueError as error:
+                raise UpstreamError("UniProt returned malformed JSON.") from error
+
+            for xref in entry.get("uniProtKBCrossReferences", []):
+                if xref.get("database") == "RefSeq":
+                    protein_id = xref.get("id", "")
+                    refseq.setdefault(protein_id.split(".")[0], []).append({
+                        "refseq_id": protein_id,
+                        "uniprot_isoform": xref.get("isoformId") or accession,
+                    })
+                elif xref.get("database") == "PDB":
+                    pdb.append(xref.get("id"))
+
+        result = {"refseq": refseq, "pdb": pdb}
+        self._xrefs[accession] = result
+
+        return result

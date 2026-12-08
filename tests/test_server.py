@@ -27,8 +27,10 @@ def fetch(url):
 def test_index_and_assets_are_served(base_url):
     status, headers, body = fetch(base_url + "/")
     assert status == 200 and b"ExonView3D" in body
-    status, _, body = fetch(base_url + "/assets/app.js")
+    status, _, body = fetch(base_url + "/molstar.js")
     assert status == 200 and len(body) > 100_000
+    status, _, _ = fetch(base_url + "/..%2f..%2f__init__.py")
+    assert status == 404
 
 
 def test_gene_endpoint(base_url):
@@ -79,3 +81,49 @@ def test_only_get_is_allowed(base_url):
     with pytest.raises(urllib.error.HTTPError) as info:
         urllib.request.urlopen(request)
     assert info.value.code == 405
+
+
+# ---- v0.3 API ---------------------------------------------------------
+
+@pytest.fixture
+def v3_url(tmp_path):
+    from test_pipeline import PipelineSession
+    from exonview3d.pipeline import MappingService
+    from exonview3d.server import create_server
+
+    pipeline = MappingService(cache_dir=tmp_path / "cache", session=PipelineSession())
+    server = create_server(None, "127.0.0.1", 0, pipeline=pipeline)
+    serve_in_thread(server)
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_v3_gene_isoform_structures_and_file(v3_url):
+    status, _, body = fetch(v3_url + "/api/v3/organisms")
+    assert status == 200 and json.loads(body)["organisms"][0]["name"] == "Homo sapiens"
+
+    status, _, body = fetch(v3_url + "/api/v3/gene?q=TP53&organism=Homo%20sapiens")
+    mapping = json.loads(body)
+    assert status == 200 and mapping["gene"]["symbol"] == "TP53" and len(mapping["isoforms"]) == 15
+
+    status, _, body = fetch(v3_url + "/api/v3/gene/7157/isoform/NP_000537.3")
+    assert status == 200 and json.loads(body)["transcript"]["protein_length"] == 393
+
+    status, _, body = fetch(v3_url + "/api/v3/gene/7157/isoform/NP_000537.3/structures")
+    structures = json.loads(body)
+    assert status == 200 and structures["selected"]["id"] == "1TUP"
+
+    status, _, body = fetch(v3_url + "/api/v3/gene/7157/isoform/NP_000537.3/evaluate?source=pdb&id=1TUP&chain=A")
+    evaluation = json.loads(body)
+    assert evaluation["status"] == "ok" and evaluation["url"] == "/api/v3/structure/pdb/1TUP.cif"
+
+    status, headers, body = fetch(v3_url + evaluation["url"])
+    assert status == 200 and body.startswith(b"data_")
+
+
+def test_v3_errors_are_json(v3_url):
+    status, _, body = fetch(v3_url + "/api/v3/gene?q=NOT_A_GENE")
+    assert status == 404 and "error" in json.loads(body)
+    status, _, body = fetch(v3_url + "/api/v3/gene?q=%3Cscript%3E")
+    assert status == 400
