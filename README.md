@@ -46,8 +46,7 @@ The rule lives in `exonview3d/mapping.py` (`classify_exons`) if you want to chan
 
 ### Colours
 
-Every exon gets its own colour, for any number of exons: the palette of v0.2.0 (golden-angle hues with alternating
-lightness) never runs out. Beyond roughly 20 exons neighbouring hues become hard to tell apart by eye, so use the
+Every exon gets its own colour, for any number of exons. Beyond roughly 20 exons neighbouring hues become hard to tell apart by eye, so use the
 exon number, the EUID column, or hover to identify an exon.
 
 ## The panel (left of Mol*)
