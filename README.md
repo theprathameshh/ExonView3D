@@ -78,10 +78,6 @@ isoforms and shows the declared link beside the result (`≠` marks a disagreeme
 
 See `examples/tp53/README.md`.
 
-## Rebuilding the front end
-
-The viewer in `exonview3d/web/static/` is prebuilt. To change the panel: `./frontend/build.sh` (Node 22 or newer).
-
 ## Verification status
 
 * 54 automated tests pass (`pytest`), including the full pipeline on the real TP53 ENACTdb and AlphaFold records with
