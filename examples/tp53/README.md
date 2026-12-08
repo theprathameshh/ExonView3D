@@ -9,7 +9,7 @@ The first command prints three tables (step 1 RefSeq to UniProt, step 2 UniProt 
 writes them to `tp53_steps.tsv`. The second adds the PDB candidates of the canonical isoform (all evaluated) and the
 exon table with status, coverage and identity.
 
-`enactdb_exons_NP_000537.3.txt` is the exon part for the canonical isoform from the real ENACTdb record
+`enactdb_exons_NP_000537.3.txt` is the exon part for the canonical isoform from the ENACTdb record
 (10 coding exons, 393 aa). Exon 1 of the gene is untranslated and is not listed.
 
 ## In the viewer
