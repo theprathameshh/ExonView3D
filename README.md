@@ -169,7 +169,3 @@ Make sure you update the path
 - [Mol\*](https://molstar.org/) for molecular visualisation
 
 Please follow the terms of use and citation requirements of each resource.
-
-## License
-
-No license has been chosen yet. Will add a `LICENSE` file before sharing the repository publicly.
