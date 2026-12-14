@@ -1,7 +1,5 @@
 # ExonView3D 0.4.0
 
-![logo](exonview3d/assets/ExonView3D.png)
-
 Search a gene, map every RefSeq isoform to UniProt isoforms and PDB entries, colour the structure by exon, and see how
 exons form ECOD, TED and Pfam domains. Exon annotation comes from ENACTdb. The viewer is Mol* with the ExonView3D panel
 on its left; everything it shows is also printed in the terminal.
