@@ -1,0 +1,1 @@
+{"header":{"type":"esearch","version":"0.3"},"esearchresult":{"count":"1","retmax":"1","retstart":"0","idlist":["7157"],"translationset":[],"translationstack":[{"term":"TP53[sym]","field":"sym","count":"689","explode":"N"},{"term":"\"Homo sapiens\"[orgn]","field":"orgn","count":"360879","explode":"Y"},"AND"],"querytranslation":"TP53[sym] AND \"Homo sapiens\"[orgn]"}}

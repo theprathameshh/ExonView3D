@@ -1,0 +1,17 @@
+{
+  "pdb_id": "9R2Q",
+  "accession": "P04637",
+  "chain": "M",
+  "source": "xml",
+  "source_urls": [
+    "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/9r2q.xml.gz"
+  ],
+  "sifts_release": "2.0",
+  "program": "ExonView3D 0.4.0",
+  "built": "2026-12-14T06:31:19+00:00",
+  "note": "Taken from SIFTS as given and fixed in this file; it is not recomputed.",
+  "tsv_sha256": "945698daf09c053b653a8632a57bd1ff7d5f33dccbb12a68f789c563f83a24cb",
+  "rows": 393,
+  "observed": 200,
+  "identical": 393
+}
