@@ -8,6 +8,8 @@ on its left; everything it shows is also printed in the terminal.
 
     conda env create -f environment.yml && conda activate exonview3d     # or: python -m venv venv && source venv/bin/activate
     pip install -e .
+    echo 'export EXONVIEW3D_CA_BUNDLE=$PWD/ca.pem' >> ~/.bashrc   # run from same directory
+    source ~/.bashrc
     exonview3d check                           # is every service reachable?
     exonview3d serve                           # opens http://127.0.0.1:8765
     exonview3d serve --gene TP53               # search on start
