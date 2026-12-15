@@ -128,19 +128,6 @@ The ExonView3D panel is on the left of the Mol* viewer (drag the divider to resi
 * **Domains and the exons that form them** and **UniProt ↔ PDB alignment (SIFTS)** (view, choose the source, download TSV).
 * TSV export of the isoform mapping, exons and domains.
 
-## Verification status
-
-* 81 automated tests pass (`pytest`): the whole pipeline on the real TP53 ENACTdb and AlphaFold records with fabricated
-  UniProt, PDBe, SIFTS, TED and ECOD responses, offline replay from the data directory, fixed SIFTS files, the command line,
-  and the web panel running in jsdom against the live server.
-* The extension compiles against Mol* v5.13.1 and the viewer bundle builds.
-* **Not tested here** (the build environment had no access to these services and no browser): live calls to UniProt, PDBe,
-  SIFTS, NCBI, AlphaFold DB, TED and ECOD, and rendering in a real browser. These rest on the documented formats: UniProt
-  RefSeq cross-references with `isoformId`; PDBe `best_structures` and `uniprot` mappings; the SIFTS XML
-  structure (`residue`, `crossRefDb`, `Not_Observed`); the TED summary (`chopping`); the ECOD API (`range` in
-  author numbering). Run `exonview3d check`, then `exonview3d map TP53 --isoform NP_000537.3`, and send the output if a step
-  or track looks wrong.
-
 ## Rebuilding the front end
 
 The viewer in `exonview3d/web/static/` is prebuilt. To change the panel: `./frontend/build.sh` (Node 22 or newer).
