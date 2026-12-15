@@ -20,7 +20,7 @@ on its left; everything it shows is also printed in the terminal.
     exonview3d data                            # what is stored in the data directory
 
 Every command lists all its options with descriptions: `exonview3d <command> --help`.
-Behind a network that inspects TLS, add `--ca-bundle combined-ca.pem` (or set `EXONVIEW3D_CA_BUNDLE`).
+Behind a network that inspects TLS, add `--ca-bundle ca.pem` (or set `EXONVIEW3D_CA_BUNDLE`).
 
 ## The data directory
 
