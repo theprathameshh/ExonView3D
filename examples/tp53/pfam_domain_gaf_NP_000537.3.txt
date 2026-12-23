@@ -1,0 +1,10 @@
+Pfam domains of TP53 NP_000537.3 (ENACTdb record) and the G/A/F exons that form them
+
+DOMAIN        PFAM        RESIDUES  AA   G  A  F  TOTAL  G_FREQ  A_FREQ  F_FREQ
+------------  ----------  --------  ---  -  -  -  -----  ------  ------  ------
+TAD2          PF18521.4   35-59     25   0  1  0  1      0.000   1.000   0.000
+P53           PF00870.21  99-289    191  3  1  1  5      0.600   0.200   0.200
+P53_tetramer  PF07710.14  319-358   40   2  0  0  2      1.000   0.000   0.000
+P53_TAD       PF08563.14  6-30      25   0  2  0  2      0.000   1.000   0.000
+
+TOTAL = exons with at least one residue in the domain; FREQ = count / TOTAL.

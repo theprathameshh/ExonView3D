@@ -36,3 +36,7 @@ exonview3d = ["web/static/**/*", "assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests that use fabricated UniProt / PDBe / SIFTS / mmCIF responses are marked "fabricated" and are not run
+# by default. Results to be reported are made from real data only (see TESTING.md).
+addopts = "-m 'not fabricated'"
+markers = ["fabricated: uses fabricated service responses (regression only, never reported as results)"]

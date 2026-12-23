@@ -9,11 +9,15 @@ export interface Step1 {
     status: 'pass' | 'fail' | 'no_uniprot' | 'error',
     declared: { refseq_id: string, uniprot_isoform: string, entry: string } | null,
     declared_matches: boolean | null,
-    best: Candidate | null, candidates: Candidate[], message: string,
+    best: Candidate | null, next?: Candidate | null, message: string,
 }
 
+export interface Check { check: string, ok: boolean, message: string }
+export interface Checks { passed: number, failed: number, items: Check[] }
+
 export interface PdbCandidate {
-    pdb_id: string, chain_id: string, method?: string | null, resolution?: number | null,
+    pdb_id: string, chain_id: string, method?: string | null, method_class?: string, method_rank?: number,
+    resolution?: number | null, rows_merged?: number,
     coverage?: number | null, unp_start?: number, unp_end?: number,
     evaluated?: boolean, status?: string, message?: string,
     coverage_percent?: number | null, identity_percent?: number | null,
@@ -22,23 +26,25 @@ export interface PdbCandidate {
 
 export interface Step2 {
     status: 'available' | 'none' | 'skipped' | 'error', accession?: string, queried?: string,
-    count?: number, best?: { pdb_id: string, chain_id: string, coverage?: number, resolution?: number, method?: string },
+    count?: number, entries?: number, by_method?: Record<string, number>,
+    best?: { pdb_id: string, chain_id: string, coverage?: number, resolution?: number, method?: string },
     message: string,
 }
 
 export interface AfModel {
-    model_id: string, accession: string, version?: number, identity: number, coverage: number, exact: boolean,
+    model_id: string, accession: string, version?: number, length?: number, identity: number, coverage: number,
+    exact: boolean, aligned?: number, identical?: number,
 }
 
 export interface Step3 {
-    status: 'available' | 'mismatch' | 'none' | 'skipped' | 'error', best?: AfModel, message: string,
+    status: 'available' | 'approximate' | 'none' | 'skipped' | 'error', best?: AfModel, models?: AfModel[], message: string,
 }
 
 export interface IsoformRow {
     transcript_id: string, protein_length: number, number_of_exons: number,
     enact_uniprot_id?: string | null,
     step1: Step1, step2: Step2, step3: Step3,
-    structure: { source: 'pdb' | 'alphafold' | null, message: string },
+    structure: { source: 'pdb' | 'alphafold' | null, approximate?: boolean, message: string },
 }
 
 export interface GeneMapping {
@@ -47,7 +53,8 @@ export interface GeneMapping {
     uniprot_error?: string | null,
     isoforms: IsoformRow[],
     skipped_transcripts: { transcript_id: string, message: string }[],
-    summary: { isoforms: number, uniprot_perfect: number, with_pdb: number, with_alphafold: number },
+    summary: { isoforms: number, uniprot_perfect: number, with_pdb: number, with_alphafold: number, with_alphafold_approximate?: number },
+    checks?: Checks,
 }
 
 export interface Euid {
@@ -80,6 +87,7 @@ export interface IsoformDetail {
     },
     protein: { length: number, sequence: string },
     exons: ExonRecord[],
+    checks?: Checks,
 }
 
 export type ExonStatus = 'complete' | 'partial' | 'missing';
@@ -109,14 +117,16 @@ export interface AlignmentInfo {
 
 export interface Evaluation {
     status: string, message?: string, source: 'pdb' | 'alphafold', id: string, chain: string | null,
-    accession?: string, pdbe_accession?: string, resolution?: number | null,
+    approximate?: boolean, model_identity?: number, model_coverage?: number, method?: string | null, method_class?: string,
+    checks?: Checks, accession?: string, pdbe_accession?: string, resolution?: number | null,
     coverage_percent?: number, identity_percent?: number | null, observed_residues?: number,
     counts?: Counts, exons?: ExonEvaluation[], url?: string, runs?: Run[], alignment?: AlignmentInfo,
 }
 
 export interface Structures {
-    transcript_id: string, pdb: PdbCandidate[], alphafold: AfModel | null,
-    evaluated: number, selected: { source: 'pdb' | 'alphafold', id: string, chain: string } | null,
+    transcript_id: string, pdb: PdbCandidate[], alphafold: AfModel | null, alphafold_models: AfModel[],
+    evaluated: number, selected: { source: 'pdb' | 'alphafold', id: string, chain: string, method?: string, approximate?: boolean } | null,
+    pdb_counts: { chains: number, entries: number, by_method: Record<string, number> }, checks?: Checks, best_only?: boolean,
 }
 
 export type TrackName = 'ECOD' | 'TED' | 'Pfam';
@@ -135,9 +145,13 @@ export interface DomainExonPart {
     exon_id: string, overlap: number, exon_percent: number, domain_percent: number, whole_exon: boolean,
 }
 
+export interface PrevalenceClass { count: number, frequency: number | null }
+export interface Prevalence { total: number, other: number, G: PrevalenceClass, A: PrevalenceClass, F: PrevalenceClass }
+
 export interface DomainRelation {
     source: TrackName, id: string, label: string, colour: string, segments: number[][], length: number,
     relation: string, exons: DomainExonPart[], observed_residues?: number | null, observed_percent?: number | null,
+    prevalence: Prevalence,
 }
 
 export interface DomainResult {
@@ -145,6 +159,7 @@ export interface DomainResult {
     structure: { source: string, id: string, chain: string | null } | null,
     tracks: Record<TrackName, Track>, domains: DomainRelation[],
     per_exon: Record<string, { source: TrackName, id: string, label: string, overlap: number, domain_percent: number }[]>,
+    checks?: Checks,
 }
 
 export interface SiftsResult {
@@ -152,4 +167,16 @@ export interface SiftsResult {
         sifts_release?: string, rows: number, observed: number, identical: number, tsv_sha256: string,
         source_urls: string[], note: string },
     file: string | null, columns: string[], rows: (string | number)[][],
+}
+
+/** The complete ENACTdb record as returned by /api/v3/gene/<id>/enact (decoded; `raw` is the untouched record). */
+export interface EnactExport {
+    source: string, gene: Record<string, any>, domain_codes: any[], transcripts: any[], exons: any[], raw?: any,
+    checks: Checks,
+}
+
+/** Global alignment of two isoforms (/api/v3/align): aligned position pairs (1-based, isoform A then isoform B). */
+export interface AlignResult {
+    pairs: number[][], aligned: number, identical: number, identity: number, length_a: number, length_b: number,
+    method: string, transcript_a: string, transcript_b: string,
 }

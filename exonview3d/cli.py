@@ -35,7 +35,7 @@ DATA_NOTE = (
 )
 
 
-def _common_options():
+def _common_options(suppress=False):
 
     parent = argparse.ArgumentParser(add_help=False)
 
@@ -85,12 +85,16 @@ def _common_options():
         help="Do not print the logo banner (it is only shown in an interactive terminal).",
     )
 
+    if suppress:        # do not overwrite a value given before the command name
+        for action in parent._actions:
+            action.default = argparse.SUPPRESS
+
     return parent
 
 
 def build_parser():
 
-    common = _common_options()
+    common = _common_options(suppress=True)
 
     def add(sub, name, summary, description, epilog=None, parents=True):
         return sub.add_parser(
@@ -99,6 +103,7 @@ def build_parser():
 
     parser = argparse.ArgumentParser(
         prog="exonview3d",
+        parents=[_common_options()],
         formatter_class=_Formatter,
         description=(
             "ExonView3D: gene search, stepwise RefSeq -> UniProt -> PDBe -> AlphaFold DB mapping, exon "
@@ -110,7 +115,9 @@ def build_parser():
             "  map      stepwise isoform mapping, structures and exon table\n"
             "  domains  ECOD / TED / Pfam domains of an isoform and the exons that form them\n"
             "  sifts    the fixed SIFTS UniProt-to-PDB residue alignment of a PDB entry\n"
-            "  gene     transcripts of a gene with AlphaFold availability (version 0.2 view)\n"
+            "  enact    everything ENACTdb provides for a gene (JSON and tables)\n"
+            "  verify   run the whole pipeline on a gene, check every number, write the report files\n"
+            "  gene     transcripts of a gene with AlphaFold availability\n"
             "  data     show what is stored in the data directory\n"
             "  check    test the connection to every service\n\n"
             "Run 'exonview3d <command> --help' for the options of a command."),
@@ -257,9 +264,54 @@ def build_parser():
     sif.add_argument("--json", action="store_true", help="Print the alignment and its provenance as JSON.")
     sif.set_defaults(func=cmd_sifts)
 
-    # ---- gene (version 0.2 view) ---------------------------------------------
+    # ---- enact -------------------------------------------------------------
+    en = add(
+        sub, "enact", "Everything ENACTdb provides for a gene (JSON and tables).",
+        "Decode the complete ENACTdb record of a gene without dropping a field: the gene, every transcript "
+        "(counts, Pfam domains, secondary structure, disorder, every exon region including UTR and "
+        "intron-retention entries), every exon (EUID blocks, amino acids, genomic and coding coordinates, "
+        "weighted inclusion frequency, the transcripts it belongs to, and its domain / disorder / secondary-structure "
+        "sequences in each transcript). The untouched record is included as 'raw'.\n\n"
+        "With --out DIR the result is written as enactdb_full.json plus one tab-separated table per topic "
+        "(gene, domain_codes, transcripts, transcript_exon_regions, exons, exon_sequences_per_transcript, "
+        "transcript_domains, transcript_secondary_structure), which is the easy way to extract information later.\n\n"
+        + DATA_NOTE,
+        "Examples:\n  exonview3d enact TP53 --out tp53_enact\n"
+        "  exonview3d enact TP53 --isoform NP_000537.3 --json > np_000537.json")
+    en.add_argument("gene", metavar="GENE", help="Gene symbol (TP53) or NCBI Gene ID (7157).")
+    en.add_argument("--organism", default="Homo sapiens", metavar="NAME",
+                    help="Organism used to resolve a gene symbol (default: Homo sapiens).")
+    en.add_argument("--isoform", "--transcript", "-t", dest="isoform", metavar="REFSEQ",
+                    help="Only this RefSeq isoform (and the exons it contains).")
+    en.add_argument("--out", metavar="DIR", help="Write enactdb_full.json and the tables to DIR.")
+    en.add_argument("--json", action="store_true", help="Print the whole result as JSON.")
+    en.set_defaults(func=cmd_enact)
+
+    # ---- verify ------------------------------------------------------------
+    ver = add(
+        sub, "verify", "Run the pipeline on a gene, check every number, write the report files.",
+        "Runs the complete analysis of a gene on live data (ENACTdb, NCBI, UniProt, PDBe, SIFTS, AlphaFold DB, "
+        "TED, ECOD) and recomputes every reported number by a second route: exon status counts, chain and "
+        "entry counts, residue totals, domain G/A/F counts and frequencies, and ENACTdb's own exon counts. "
+        "Everything is written to --out: a plain-text log, JSON of every result, the ENACTdb tables and "
+        "tab-separated tables of the mapping, exons and domains. Nothing is generated or invented: every file "
+        "is made from the services' responses (kept in the data directory).\n\n" + DATA_NOTE,
+        "Example:\n  exonview3d verify TP53 --out tp53_verify\n"
+        "  exonview3d verify TP53 --isoform NP_000537.3 --out tp53_verify --evaluate all")
+    ver.add_argument("gene", metavar="GENE", help="Gene symbol (TP53) or NCBI Gene ID (7157).")
+    ver.add_argument("--organism", default="Homo sapiens", metavar="NAME",
+                     help="Organism used to resolve a gene symbol (default: Homo sapiens).")
+    ver.add_argument("--isoform", "--transcript", "-t", dest="isoform", metavar="REFSEQ",
+                     help="Isoform to analyse in detail (default: the first isoform with a structure).")
+    ver.add_argument("--evaluate", default="3", metavar="N|all",
+                     help="How many PDB chains to evaluate for that isoform (default: 3; 'all' evaluates every chain).")
+    ver.add_argument("--out", metavar="DIR", default="exonview3d_verify",
+                     help="Folder for the report files (default: ./exonview3d_verify).")
+    ver.set_defaults(func=cmd_verify)
+
+    # ---- gene ---------------------------------------------
     gene = add(
-        sub, "gene", "Transcripts of a gene with AlphaFold availability (version 0.2 view).",
+        sub, "gene", "Transcripts of a gene with AlphaFold availability.",
         "List the transcripts of a gene and whether an AlphaFold model matches each protein exactly, or show "
         "exon, UniProt and structure details for one transcript. For the stepwise mapping use 'map'.",
         "Examples:\n  exonview3d gene 7157\n  exonview3d gene TP53 --isoform NP_000537.3")
@@ -334,6 +386,10 @@ def _data_note(pipeline):
 # ----------------------------------------------------------------------
 
 def cmd_serve(args):
+
+    if args.isoform and not args.gene:
+        print("--isoform needs --gene, for example: exonview3d serve --gene TP53 --isoform NP_000537.3", file=sys.stderr)
+        return 2
 
     if _static_file("molstar.js") is None or _static_file("index.html") is None:
         raise ExonViewError(
@@ -589,7 +645,7 @@ def cmd_map(args):
         evaluate = args.evaluate if args.evaluate == "all" else int(args.evaluate)
 
         detail = pipeline.isoform_detail(gene_id, args.isoform)
-        structures = pipeline.structures(gene_id, args.isoform, evaluate=evaluate)
+        structures = pipeline.structures(gene_id, args.isoform, evaluate=evaluate, best_only=False)
 
         if args.pdb:
             evaluation = pipeline.evaluate(gene_id, args.isoform, "pdb", args.pdb, args.chain)
@@ -621,8 +677,8 @@ def cmd_map(args):
         with open(args.tsv, "w", newline="") as handle:
             writer = csv.writer(handle, delimiter="\t")
             writer.writerow(["refseq", "aa", "exons", "enactdb_uniprot", "uniprot_declared", "uniprot_best",
-                             "step1_identity", "step1_coverage", "step1", "pdb_chains", "best_pdb",
-                             "step2", "af_model", "af_identity", "af_coverage", "step3", "structure"])
+                             "step1_identity", "step1_coverage", "step1", "pdb_chains", "pdb_entries", "best_pdb",
+                             "best_pdb_method", "step2", "af_model", "af_identity", "af_coverage", "step3", "structure"])
             for r in mapping["isoforms"]:
                 s1, s2, s3 = r["step1"], r["step2"], r["step3"]
                 b1, b2, b3 = s1.get("best") or {}, s2.get("best") or {}, s3.get("best") or {}
@@ -630,7 +686,8 @@ def cmd_map(args):
                     r["transcript_id"], r["protein_length"], r["number_of_exons"],
                     r.get("enact_uniprot_id") or "", (s1.get("declared") or {}).get("uniprot_isoform", ""),
                     b1.get("accession", ""), b1.get("identity", ""), b1.get("coverage", ""), s1["status"],
-                    s2.get("count", ""), f"{b2['pdb_id']}:{b2['chain_id']}" if b2 else "", s2["status"],
+                    s2.get("count", ""), s2.get("entries", ""), f"{b2['pdb_id']}:{b2['chain_id']}" if b2 else "",
+                    b2.get("method", ""), s2["status"],
                     b3.get("model_id", ""), b3.get("identity", ""), b3.get("coverage", ""), s3["status"],
                     r["structure"]["source"] or "none"])
         print(f"\nWrote {args.tsv}")
@@ -657,7 +714,7 @@ def cmd_domains(args):
     elif args.pdb:
         structure_id = args.pdb
         if chain is None:
-            candidates = pipeline.structures(gene_id, args.isoform, evaluate=0)["pdb"]
+            candidates = pipeline.structures(gene_id, args.isoform, evaluate=0, best_only=False)["pdb"]
             chain = next((c["chain_id"] for c in candidates if c["pdb_id"].upper() == args.pdb.upper()), None)
     else:
         selected = pipeline.structures(gene_id, args.isoform)["selected"]
@@ -678,16 +735,176 @@ def cmd_domains(args):
         with open(args.tsv, "w", newline="") as handle:
             writer = csv.writer(handle, delimiter="\t")
             writer.writerow(["track", "domain", "name", "residues", "length", "relation", "exons(overlap_aa)",
-                             "observed_percent"])
+                             "observed_percent", "exons_total", "G_count", "A_count", "F_count",
+                             "other_count", "G_frequency", "A_frequency", "F_frequency"])
             for d in result["domains"]:
+                p = d["prevalence"]
                 writer.writerow([
                     d["source"], d["id"], d["label"], ",".join(f"{a}-{b}" for a, b in d["segments"]),
                     d["length"], d["relation"],
                     ";".join(f"{e['exon_id']}({e['overlap']})" for e in d["exons"]),
-                    d.get("observed_percent", "")])
+                    d.get("observed_percent", ""), p["total"], p["G"]["count"], p["A"]["count"], p["F"]["count"],
+                    p["other"], "" if p["G"]["frequency"] is None else p["G"]["frequency"],
+                    "" if p["A"]["frequency"] is None else p["A"]["frequency"],
+                    "" if p["F"]["frequency"] is None else p["F"]["frequency"]])
         print(f"Wrote {args.tsv}")
 
     return 0
+
+
+# ----------------------------------------------------------------------
+# enact
+# ----------------------------------------------------------------------
+
+def cmd_enact(args):
+
+    from .enact_export import tables, write_tables
+    from .report import format_checks, table
+
+    pipeline = make_pipeline(args, echo=False)
+    mapping = pipeline.gene_mapping(args.gene, args.organism)
+    export = pipeline.enact_full(mapping["gene"]["gene_id"], args.isoform)
+
+    if args.json:
+        print(json.dumps(export, indent=2, ensure_ascii=False))
+        return 0
+
+    g = export["gene"]
+    print(f"{g['symbol']}  {g['description']}  (ENACTdb gene {g['enact_gene_id']}, NCBI Gene {g['ncbi_gene_id']}, "
+          f"{g['organism']}, taxid {g['taxid']})")
+    print(f"{g['transcripts']} transcript(s), {g['exon_records']} exon record(s)\n")
+
+    for name, (headers, rows) in tables(export).items():
+        print(f"{name}: {len(rows)} row(s), {len(headers)} column(s)")
+    print()
+    print(table(("TRANSCRIPT", "AA", "EXON_ENTRIES", "G", "A", "F", "U", "D", "T", "M", "R"),
+                [(t["transcript_id"], t["protein_length"], len(t["regions"]),
+                  *[t["exon_prevalence_counts"].get(k, "-") for k in "GAF"],
+                  *[t["exon_scope_counts"].get(k, "-") for k in "UDTMR"]) for t in export["transcripts"]]))
+    print()
+    print(format_checks(export["checks"], "ENACTdb checks"))
+
+    if args.out:
+        for path in write_tables(export, args.out):
+            print(f"Wrote {path}")
+    else:
+        print("\nUse --out DIR to save the tables and enactdb_full.json.")
+
+    return 0
+
+
+# ----------------------------------------------------------------------
+# verify
+# ----------------------------------------------------------------------
+
+def cmd_verify(args):
+
+    import csv
+    from pathlib import Path
+
+    from .enact_export import write_tables
+    from .report import format_checks, format_domains, format_exons, format_gene_mapping, format_structures
+    from .verify import failures
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    log = []
+
+    def say(text=""):
+        print(text)
+        log.append(text)
+
+    pipeline = make_pipeline(args, echo=False)
+
+    say(f"ExonView3D {__version__}  verify {args.gene}")
+    mapping = pipeline.gene_mapping(args.gene, args.organism)
+    gene_id = mapping["gene"]["gene_id"]
+    say(format_gene_mapping(mapping))
+    say(format_checks(mapping["checks"], "Mapping checks"))
+
+    export = pipeline.enact_full(gene_id)
+    say("\n" + format_checks(export["checks"], "ENACTdb checks"))
+    write_tables(export, out / "enactdb")
+
+    isoform = args.isoform
+    if not isoform:
+        isoform = next((r["transcript_id"] for r in mapping["isoforms"] if r["structure"]["source"]),
+                       mapping["isoforms"][0]["transcript_id"])
+
+    evaluate = args.evaluate if args.evaluate == "all" else int(args.evaluate)
+    detail = pipeline.isoform_detail(gene_id, isoform)
+    structures = pipeline.structures(gene_id, isoform, evaluate=evaluate, best_only=False)
+    selected = structures["selected"]
+    evaluation = None
+    if selected:
+        evaluation = pipeline.evaluate(gene_id, isoform, "pdb" if selected["source"] == "pdb" else "alphafold",
+                                       selected["id"], selected["chain"])
+
+    say("\n" + format_structures(structures))
+    say(format_exons(detail, evaluation))
+
+    source = (selected or {}).get("source") or "none"
+    domains = pipeline.domains(gene_id, isoform, source if source != "none" else "none",
+                               (selected or {}).get("id"), (selected or {}).get("chain"))
+    say(format_domains(domains))
+
+    # every structure of every isoform that has one: AFDB models are checked as well
+    all_checks = {"mapping": mapping["checks"], "enactdb": export["checks"], "isoform": detail["checks"],
+                  "structures": structures["checks"], "domains": domains["checks"]}
+    if evaluation and evaluation.get("checks"):
+        all_checks["evaluation"] = evaluation["checks"]
+
+    for tid in [r["transcript_id"] for r in mapping["isoforms"]]:
+        models = pipeline.structures(gene_id, tid, evaluate=0)["alphafold_models"]
+        for m in models[:1]:
+            ev = pipeline.evaluate(gene_id, tid, "alphafold", m["model_id"], "A")
+            if ev.get("checks"):
+                all_checks[f"alphafold {tid} {m['model_id']}"] = ev["checks"]
+
+    total_passed = sum(c["passed"] for c in all_checks.values())
+    total_failed = sum(c["failed"] for c in all_checks.values())
+    say(f"\nTOTAL: {total_passed} checks passed, {total_failed} failed")
+    for name, c in all_checks.items():
+        for item in failures(c):
+            say(f"  FAILED [{name}] {item['check']}  ({item['message']})")
+
+    (out / "mapping.json").write_text(json.dumps(mapping, indent=2))
+    (out / f"{isoform}_structures.json").write_text(json.dumps(structures, indent=2))
+    (out / f"{isoform}_isoform.json").write_text(json.dumps(detail, indent=2))
+    if evaluation:
+        (out / f"{isoform}_evaluation.json").write_text(json.dumps(evaluation, indent=2))
+    (out / f"{isoform}_domains.json").write_text(json.dumps(domains, indent=2))
+    (out / "checks.json").write_text(json.dumps(all_checks, indent=2))
+
+    with open(out / f"{isoform}_exons.tsv", "w", newline="") as handle:
+        w = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        w.writerow(["exon_id", "prevalence", "protein_start", "protein_end", "length", "status", "observed_residues",
+                    "identical_residues", "coverage_percent", "identity_percent"])
+        status = {e["exon_id"]: e for e in (evaluation or {}).get("exons", [])}
+        for e in detail["exons"]:
+            ev = status.get(e["exon_id"], {})
+            w.writerow([e["exon_id"], e["euid"].get("prevalence", ""), e["protein_start"], e["protein_end"],
+                        e["protein_length"], ev.get("status", ""), ev.get("observed_residues", ""),
+                        ev.get("identical_residues", ""), ev.get("coverage_percent", ""), ev.get("identity_percent", "")])
+
+    with open(out / f"{isoform}_domains.tsv", "w", newline="") as handle:
+        w = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        w.writerow(["track", "domain", "name", "residues", "length", "relation", "exons(overlap_aa)", "exons_total",
+                    "G_count", "A_count", "F_count", "other_count", "G_frequency", "A_frequency", "F_frequency"])
+        for d in domains["domains"]:
+            p = d["prevalence"]
+            w.writerow([d["source"], d["id"], d["label"], ",".join(f"{a}-{b}" for a, b in d["segments"]), d["length"],
+                        d["relation"], ";".join(f"{e['exon_id']}({e['overlap']})" for e in d["exons"]), p["total"],
+                        p["G"]["count"], p["A"]["count"], p["F"]["count"], p["other"],
+                        *["" if p[k]["frequency"] is None else p[k]["frequency"] for k in "GAF"]])
+
+    (out / "report.txt").write_text("\n".join(log) + "\n")
+    manifest = Path(pipeline.data_dir) / "manifest.jsonl"
+    if manifest.is_file():
+        (out / "downloads_manifest.jsonl").write_text(manifest.read_text())
+
+    say(f"\nWrote {len(list(out.rglob('*')))} files under {out}/  (report.txt is the full log)")
+    return 1 if total_failed else 0
 
 
 # ----------------------------------------------------------------------

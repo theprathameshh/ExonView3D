@@ -11,13 +11,14 @@ Exons are classified against a structure only when step 1 gives 100 % identity a
 100 % coverage, or when the AlphaFold model is a perfect match.
 """
 
+import re
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .alphafold_client import AlphaFoldClient
-from .colours import exon_colours
+from .colours import gene_exon_colours
 from ._http import HttpClient
 from .config import default_data_dir
 from .datastore import DataStore
@@ -31,11 +32,19 @@ from .euid import (
     decode_euid, parse_counts, parse_domains, parse_secondary_structure,
 )
 from .exon_parser import parse_gene
-from .mapping import align_stats, classify_exons, identity_position_map
+from .mapping import (
+    alignment_position_map, align_stats, classify_exons, global_alignment_pairs, identity_position_map,
+    runs_from_positions,
+)
 from .organisms import DEFAULT_ORGANISM, ORGANISMS
 from .pdb_structure import PdbStructureStore
 from .pdbe_client import PdbeClient
+from .ranking import (
+    chain_counts, dedupe_chains, method_class, method_rank, pdb_candidate_key, rank_pdb_candidates,
+)
 from .uniprot_client import UniProtClient
+from . import verify
+from .enact_export import build_export
 
 MAX_UNIPROT_ENTRIES = 6
 MAX_CACHED_GENES = 16
@@ -59,7 +68,9 @@ class _GeneState:
         self.mapping = None
         self.pdb_candidates = {}      # transcript id -> [PDBe best_structures entries]
         self.pdb_accession = {}       # transcript id -> UniProt accession used for PDBe
-        self.af = {}                  # transcript id -> {"best": record, "prediction": dict}
+        self.af = {}                  # transcript id -> exact AlphaFold model (identity 100 %, coverage 100 %)
+        self.af_models = {}           # transcript id -> every AlphaFold model found, best first
+        self.exon_colours = None      # exon id -> colour, one per exon of the gene
         self.evaluations = {}         # (tid, source, id, chain) -> evaluation
         self.alignments = {}          # (tid, pdb id, chain) -> fixed SIFTS alignment
         self.domain_cache = {}        # (tid, source, id, chain) -> domain tracks
@@ -219,6 +230,7 @@ class MappingService:
                 }
                 continue
             queried, candidates, error = accessions[best["accession"]]
+            candidates = rank_pdb_candidates(dedupe_chains(candidates))
             state.pdb_candidates[tid] = candidates
             state.pdb_accession[tid] = best["accession"]
             if error:
@@ -230,22 +242,21 @@ class MappingService:
                 }
             else:
                 top = self._ranked(candidates)[0]
+                counts = chain_counts(candidates)
                 record["step2"] = {
                     "status": "available", "accession": best["accession"], "queried": queried,
-                    "count": len(candidates),
+                    "count": counts["chains"],              # distinct (PDB entry, chain) pairs
+                    "entries": counts["entries"], "by_method": counts["by_method"],
                     "best": {k: top.get(k) for k in ("pdb_id", "chain_id", "coverage", "resolution", "method")},
-                    "message": (f"{len(candidates)} PDB chain mapping(s) from PDBe"
+                    "message": (f"{counts['chains']} PDB chain(s) in {counts['entries']} entr"
+                                f"{'y' if counts['entries'] == 1 else 'ies'} from PDBe"
                                 + ("" if queried == best["accession"]
                                    else f" (queried as {queried}; isoform assignment is verified per entry)")),
                 }
 
-        # Step 3 (AlphaFold DB) as fallback
+        # Step 3 (AlphaFold DB) for every isoform: a model can be compared with, or replace, a PDB entry
         for record in isoforms:
-            needs = record["step1"]["status"] != "pass" or record["step2"]["status"] != "available"
-            record["step3"] = (
-                self._step3(state, state.transcript(record["transcript_id"]), record, pool)
-                if needs else {"status": "skipped", "message": "A PDB entry is available."}
-            )
+            record["step3"] = self._step3(state, state.transcript(record["transcript_id"]), record, pool)
             record["structure"] = self._default_source(record)
 
         summary = {
@@ -253,6 +264,7 @@ class MappingService:
             "uniprot_perfect": sum(r["step1"]["status"] == "pass" for r in isoforms),
             "with_pdb": sum(r["step2"]["status"] == "available" for r in isoforms),
             "with_alphafold": sum(r["step3"]["status"] == "available" for r in isoforms),
+            "with_alphafold_approximate": sum(r["step3"]["status"] == "approximate" for r in isoforms),
         }
 
         skipped = [
@@ -271,6 +283,7 @@ class MappingService:
             "isoforms": isoforms,
             "skipped_transcripts": skipped,
             "summary": summary,
+            "checks": verify.check_mapping(isoforms, summary, state),
         }
 
     # -- step 1 --------------------------------------------------------
@@ -354,7 +367,7 @@ class MappingService:
         if not best:
             return {
                 "status": "error" if pool_error else "no_uniprot",
-                "declared": declared, "declared_matches": None, "best": None, "candidates": [],
+                "declared": declared, "declared_matches": None, "best": None, "next": None,
                 "message": pool_error or "UniProt lists no entry for this gene.",
             }
 
@@ -368,7 +381,7 @@ class MappingService:
                 else UniProtClient.same_isoform(declared["uniprot_isoform"], best["accession"])
             ),
             "best": best,
-            "candidates": candidates[:5],
+            "next": None if perfect or len(candidates) < 2 else candidates[1],
             "message": (
                 f"Identical to UniProt {best['accession']}." if perfect
                 else f"Best UniProt match {best['accession']}: identity {best['identity']}%, "
@@ -393,10 +406,8 @@ class MappingService:
 
     @staticmethod
     def _ranked(candidates):
-        return sorted(
-            candidates,
-            key=lambda c: (-(c.get("coverage") or 0), c.get("resolution") or 99.0, c["pdb_id"]),
-        )
+        """X-ray diffraction first, then electron microscopy, then NMR; inside a method by PDBe coverage, then resolution."""
+        return rank_pdb_candidates(candidates)
 
     # -- step 3 --------------------------------------------------------
 
@@ -410,6 +421,11 @@ class MappingService:
             return self._predictions[base]
 
     def _step3(self, state, transcript, record, pool):
+        """AlphaFold DB models of the isoform: every model is listed with its identity and coverage.
+
+        status  available    a model identical to the isoform (identity 100 %, coverage 100 %)
+                approximate  the closest model differs; exon colouring then uses a pairwise alignment
+        """
 
         query = transcript["protein_sequence"]
 
@@ -434,11 +450,19 @@ class MappingService:
                         "model_id": prediction.get("modelEntityId"),
                         "accession": prediction.get("uniprotAccession"),
                         "version": prediction.get("latestVersion"),
+                        "length": len(prediction.get("sequence") or ""),
                         "identity": _round(stats["identity"]), "coverage": _round(stats["coverage"]),
+                        "aligned": stats["aligned"], "identical": stats["identical"],
                         "exact": stats["exact"], "prediction": prediction,
                     })
             except ExonViewError as exc:
                 error = exc.message
+
+        # the same model can be returned for two accessions
+        unique = {}
+        for model in models:
+            unique.setdefault(model["model_id"], model)
+        models = list(unique.values())
 
         if not models:
             return {
@@ -446,11 +470,13 @@ class MappingService:
                 "message": error or "AlphaFold DB has no prediction for " + ", ".join(accessions) + ".",
             }
 
-        models.sort(key=lambda m: (m["exact"], m["coverage"], m["identity"]), reverse=True)
+        models.sort(key=lambda m: (m["exact"], m["coverage"], m["identity"], -(m["length"] or 0)), reverse=True)
         top = models[0]
 
         for model in models:
             self._af_models[model["model_id"]] = model["prediction"]
+
+        state.af_models[record["transcript_id"]] = models
 
         shown = {k: v for k, v in top.items() if k != "prediction"}
         perfect = top["identity"] == 100.0 and top["coverage"] == 100.0
@@ -459,12 +485,12 @@ class MappingService:
             state.af[record["transcript_id"]] = top
 
         return {
-            "status": "available" if perfect else "mismatch",
+            "status": "available" if perfect else "approximate",
             "best": shown,
             "message": (
                 f"AlphaFold model {top['model_id']} matches exactly." if perfect
                 else f"Closest AlphaFold model {top['model_id']}: identity {top['identity']}%, "
-                     f"coverage {top['coverage']}% (not coloured)."
+                     f"coverage {top['coverage']}%. Exons are coloured through a pairwise alignment (approximate)."
             ),
         }
 
@@ -472,10 +498,13 @@ class MappingService:
     def _default_source(record):
 
         if record["step2"]["status"] == "available":
-            return {"source": "pdb", "message": "PDB structure (chosen after evaluating candidates)."}
+            return {"source": "pdb", "message": "PDB structure (X-ray first, chosen after evaluating candidates)."}
         if record["step3"]["status"] == "available":
             return {"source": "alphafold", "message": "AlphaFold DB model (fallback)."}
-        return {"source": None, "message": "No structure with a perfect sequence match."}
+        if record["step3"]["status"] == "approximate":
+            return {"source": "alphafold", "approximate": True,
+                    "message": "Closest AlphaFold DB model (not identical to the isoform; coloured through an alignment)."}
+        return {"source": None, "message": "No structure for this isoform."}
 
     # ------------------------------------------------------------------
     # Isoform level
@@ -508,7 +537,10 @@ class MappingService:
         symbol, description = _split_name(raw.get("name", ""))
         domain_codes = {d["code"]: d for d in raw.get("domainCod", [])}
         exon_raw = {e["exId"]: e for e in raw["exonsGenes"]}
-        colours = exon_colours(len(transcript["exons"]))
+        with state.lock:
+            if state.exon_colours is None:
+                state.exon_colours = gene_exon_colours(exon_raw)
+        colours = state.exon_colours
         internal = str(raw_tx["id"])
 
         def for_tx(items, key):
@@ -531,7 +563,7 @@ class MappingService:
                 "index": index,
                 "exon_id": exon["exon_id"],
                 "euid": decode_euid(exon["exon_id"]),
-                "colour": colours[index],
+                "colour": colours[exon["exon_id"]],
                 "protein_start": exon["start"], "protein_end": exon["end"],
                 "protein_length": exon["length"], "sequence": exon["sequence"],
                 "region_flag": exon["flag"], "coordinate_fields": exon["coordinate_fields"],
@@ -570,14 +602,20 @@ class MappingService:
             },
             "protein": {"length": transcript["protein_length"], "sequence": transcript["protein_sequence"]},
             "exons": exons,
+            "checks": verify.check_isoform(transcript, exons, raw_tx),
         }
 
     # ------------------------------------------------------------------
     # Structures for an isoform
     # ------------------------------------------------------------------
 
-    def structures(self, gene_id, transcript_id, evaluate=None):
-        """PDB candidates (evaluated against the isoform) and the AlphaFold fallback."""
+    def structures(self, gene_id, transcript_id, evaluate=None, best_only=True):
+        """PDB candidates (evaluated against the isoform) and the AlphaFold DB models.
+
+        Candidates are ordered X-ray diffraction, electron microscopy, NMR; inside a method by PDBe
+        coverage and resolution. The structure that is selected follows the same order, so an X-ray
+        structure is preferred whenever one can be used.
+        """
 
         state = self._state(gene_id)
         self.gene_mapping(state.gene_id)       # ensures steps 1-3 exist
@@ -588,20 +626,31 @@ class MappingService:
         limit = len(candidates) if evaluate == "all" else (
             self.pdb_eval if evaluate is None else int(evaluate))
 
-        # PDBe lists one row per chain; evaluating the first chains is enough to choose
-        todo = candidates[:limit]
+        def run(batch):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                return list(executor.map(
+                    lambda c: self.evaluate(state.gene_id, tid, "pdb", c["pdb_id"], c["chain_id"], brief=True),
+                    batch))
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            evaluations = list(executor.map(
-                lambda c: self.evaluate(state.gene_id, tid, "pdb", c["pdb_id"], c["chain_id"], brief=True),
-                todo))
+        # PDBe lists one row per chain; evaluating the first chains is enough to choose. If none of the first
+        # batch can be used (for example SIFTS maps them to another UniProt entry) the next batch is evaluated.
+        todo = candidates[:limit]
+        evaluations = run(todo)
+
+        if evaluate is None:
+            while (not any(e.get("status") == "ok" for e in evaluations)
+                   and len(todo) < min(len(candidates), 4 * max(self.pdb_eval, 1))):
+                batch = candidates[len(todo):len(todo) + max(self.pdb_eval, 1)]
+                evaluations += run(batch)
+                todo += batch
 
         by_key = {(c["pdb_id"], c["chain_id"]): e for c, e in zip(todo, evaluations)}
 
         rows = []
         for candidate in candidates:
             evaluation = by_key.get((candidate["pdb_id"], candidate["chain_id"]))
-            row = {**candidate, "evaluated": evaluation is not None}
+            row = {**candidate, "method_class": method_class(candidate.get("method")),
+                   "method_rank": method_rank(candidate.get("method")), "evaluated": evaluation is not None}
             if evaluation:
                 row.update({k: evaluation.get(k) for k in (
                     "status", "message", "coverage_percent", "identity_percent",
@@ -612,19 +661,33 @@ class MappingService:
         selected = None
 
         if usable:
-            best = max(usable, key=lambda e: (e["coverage_percent"], e["identity_percent"] or 0.0,
-                                              -(e.get("resolution") or 99.0)))
-            selected = {"source": "pdb", "id": best["id"], "chain": best["chain"]}
+            best = max(usable, key=lambda e: (-method_rank(e.get("method")), e["coverage_percent"],
+                                              e["identity_percent"] or 0.0, -(e.get("resolution") or 99.0)))
+            selected = {"source": "pdb", "id": best["id"], "chain": best["chain"], "method": best.get("method")}
 
+        models = [{k: v for k, v in m.items() if k != "prediction"} for m in state.af_models.get(tid, [])[:8]]
         af = state.af.get(tid)
-        af_info = None
-        if af:
-            af_info = {k: v for k, v in af.items() if k != "prediction"}
-            if selected is None:
-                selected = {"source": "alphafold", "id": af["model_id"], "chain": "A"}
+        af_info = {k: v for k, v in af.items() if k != "prediction"} if af else None
 
-        result = {"transcript_id": tid, "pdb": rows, "alphafold": af_info,
-                  "evaluated": len(todo), "selected": selected}
+        if selected is None and models:
+            top = models[0]
+            selected = {"source": "alphafold", "id": top["model_id"], "chain": "A", "approximate": not top["exact"]}
+
+        counts = chain_counts(candidates)
+
+        result = {"transcript_id": tid, "pdb": rows, "alphafold": af_info, "alphafold_models": models,
+                  "evaluated": len(todo), "selected": selected,
+                  "pdb_counts": counts}
+
+        result["checks"] = verify.check_structures(result)
+
+        if best_only:
+            # only the best mapped structure is returned: the selected PDB chain and the best AlphaFold model
+            keep = [r for r in result["pdb"] if selected and selected["source"] == "pdb"
+                    and r["pdb_id"] == selected["id"] and r["chain_id"] == selected["chain"]]
+            result["pdb"] = keep
+            result["alphafold_models"] = result["alphafold_models"][:1]
+            result["best_only"] = True
 
         if self.echo:
             from .report import format_structures
@@ -675,9 +738,11 @@ class MappingService:
             return {**base, "status": "not_eligible",
                     "message": "Step 1 did not give a perfect UniProt match for this isoform."}
 
-        resolution = next((c.get("resolution") for c in state.pdb_candidates.get(tid, [])
-                           if c["pdb_id"] == pdb_id), None)
-        base["resolution"] = resolution
+        candidate = next((c for c in state.pdb_candidates.get(tid, [])
+                          if c["pdb_id"] == pdb_id and (chain is None or c.get("chain_id") == chain)), None) or {}
+        base["resolution"] = candidate.get("resolution")
+        base["method"] = candidate.get("method")
+        base["method_class"] = method_class(candidate.get("method"))
 
         # The residue alignment is taken from SIFTS and fixed in the data directory
         alignment = self.sifts.get(pdb_id, accession, chain, transcript["protein_sequence"])
@@ -708,6 +773,7 @@ class MappingService:
             "observed_residues": summary["observed_residues"],
             "counts": summary["counts"], "exons": exons,
             "runs": alignment.runs(),
+            "checks": verify.check_evaluation(transcript, summary, exons, alignment.runs()),
             "alignment": {k: alignment.meta.get(k) for k in (
                 "source", "sifts_release", "built", "rows", "observed", "identical", "tsv_sha256")}
                 | {"file": str(alignment.path) if alignment.path else None},
@@ -715,29 +781,47 @@ class MappingService:
         }
 
     def _evaluate_af(self, state, transcript, model_id):
+        """Exon status on an AlphaFold DB model.
+
+        Identical model: residue n of the isoform is residue n of the model. Any other model of the gene:
+        the isoform is aligned to the model's sequence (pairwise, global); aligned residues are observed,
+        the others are not, and substitutions make an exon partial. The result is marked approximate.
+        """
 
         tid = transcript["transcript_id"]
-        af = state.af.get(tid)
+        models = state.af_models.get(tid, [])
+        model = next((m for m in models if m["model_id"] == model_id), None)
 
         base = {"source": "alphafold", "id": model_id, "chain": "A"}
 
-        if not af or af["model_id"] != model_id:
+        if model is None:
             return {**base, "status": "not_eligible",
-                    "message": "No perfectly matching AlphaFold model for this isoform."}
+                    "message": "AlphaFold DB lists no model with this identifier for this isoform."}
 
-        positions = identity_position_map(transcript["protein_sequence"])
-        exons, summary = classify_exons(transcript["exons"], transcript["protein_sequence"], positions)
+        sequence = transcript["protein_sequence"]
+        exact = bool(model["exact"]) and model["identity"] == 100.0 and model["coverage"] == 100.0
+
+        if exact:
+            positions = identity_position_map(sequence)
+        else:
+            positions = alignment_position_map(sequence, model["prediction"].get("sequence") or "")
+
+        exons, summary = classify_exons(transcript["exons"], sequence, positions)
+        runs = runs_from_positions(positions)
 
         return {
-            **base, "status": "ok", "message": "", "accession": af["accession"],
+            **base, "status": "ok", "message": "" if exact else (
+                f"Not identical to this isoform (identity {model['identity']} %, coverage {model['coverage']} %): "
+                "exons are coloured through a pairwise alignment."),
+            "accession": model["accession"], "approximate": not exact,
+            "model_identity": model["identity"], "model_coverage": model["coverage"],
+            "model_length": model["length"],
             "coverage_percent": summary["coverage_percent"],
             "identity_percent": summary["identity_percent"],
             "observed_residues": summary["observed_residues"],
-            "counts": summary["counts"], "exons": exons,
-            "runs": [{"asym": "A", "auth_asym": "A", "protein_start": 1,
-                      "protein_end": transcript["protein_length"], "label_start": 1,
-                      "label_end": transcript["protein_length"]}],
+            "counts": summary["counts"], "exons": exons, "runs": runs,
             "url": f"/api/v3/structure/af/{model_id}.cif",
+            "checks": verify.check_evaluation(transcript, summary, exons, runs),
         }
 
     # ------------------------------------------------------------------
@@ -796,7 +880,8 @@ class MappingService:
         relations = exon_domain_relations(tracks, transcript["exons"])
         result = {"transcript_id": transcript_id, "accession": accession, "approximate": approximate,
                   "structure": structure,
-                  "tracks": tracks, "domains": relations["domains"], "per_exon": relations["per_exon"]}
+                  "tracks": tracks, "domains": relations["domains"], "per_exon": relations["per_exon"],
+                  "checks": verify.check_domains(relations["domains"], transcript)}
 
         with state.lock:
             state.domain_cache[key] = result
@@ -806,6 +891,43 @@ class MappingService:
             self.echo(format_domains(result))
 
         return result
+
+    # ------------------------------------------------------------------
+    # Superposition: end-to-end alignment of two isoforms
+    # ------------------------------------------------------------------
+
+    def align_isoforms(self, gene_a, transcript_a, gene_b, transcript_b):
+        """Global alignment of the protein sequences of two RefSeq isoforms (possibly of different genes)."""
+
+        a = self._state(gene_a).transcript(str(transcript_a).strip())
+        b = self._state(gene_b).transcript(str(transcript_b).strip())
+        result = global_alignment_pairs(a["protein_sequence"], b["protein_sequence"])
+        result.update({"transcript_a": a["transcript_id"], "transcript_b": b["transcript_id"]})
+        return result
+
+    # ------------------------------------------------------------------
+    # Everything ENACTdb provides
+    # ------------------------------------------------------------------
+
+    def enact_full(self, gene_id, transcript_id=None):
+        """The complete ENACTdb record of a gene, decoded (see enact_export), optionally for one isoform."""
+
+        state = self._state(gene_id)
+        export = build_export(state.raw)
+        export["checks"] = verify.check_enact_export(export)
+
+        if transcript_id:
+            tid = str(transcript_id).strip()
+            transcripts = [t for t in export["transcripts"] if t["transcript_id"] == tid]
+            if not transcripts:
+                raise TranscriptNotFound(
+                    f"Transcript {tid} is not part of gene {state.gene_id}.",
+                    hint="Choose one of the transcripts listed for this gene.")
+            export["transcripts"] = transcripts
+            export["exons"] = [e for e in export["exons"] if tid in e["in_transcripts"]]
+            export["gene"] = {**export["gene"], "transcripts": 1, "exon_records": len(export["exons"])}
+
+        return export
 
     # ------------------------------------------------------------------
     # SIFTS alignment
@@ -864,6 +986,16 @@ class MappingService:
 
         if source == "af":
             prediction = self._af_models.get(structure_id)
+            if prediction is None:
+                # the model list may not be loaded in this process (e.g. a restart): resolve it from the model id
+                match = re.match(r"^AF-([A-Z0-9]+)(?:-\d+)?-F\d+$", str(structure_id))
+                if match:
+                    try:
+                        for item in self._predictions_for(match.group(1)):
+                            self._af_models[item.get("modelEntityId")] = item
+                    except ExonViewError:
+                        pass
+                    prediction = self._af_models.get(structure_id)
             if prediction is None:
                 raise StructureUnavailable(
                     f"AlphaFold model {structure_id} is not known yet.",

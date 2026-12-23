@@ -14,7 +14,7 @@ PARTIAL = "partial"
 MISSING = "missing"
 
 # Opacity of the exon colour in the 3D view
-OPACITY = {COMPLETE: 1.0, PARTIAL: 0.6, MISSING: 0.1}
+OPACITY = {COMPLETE: 1.0, PARTIAL: 0.85, MISSING: 0.1}
 
 
 def _aligner():
@@ -199,3 +199,89 @@ def classify_exons(exons, protein_sequence, position_map):
     }
 
     return results, summary
+
+
+# ----------------------------------------------------------------------
+# Alignment-based position map (AlphaFold models that differ from the isoform)
+# ----------------------------------------------------------------------
+
+def alignment_position_map(protein_sequence, model_sequence, asym="A"):
+    """Positions of an isoform on a model whose sequence is not identical, from a pairwise alignment.
+
+    Only aligned residues are returned (the rest of the isoform has no counterpart in the model and is
+    classified as not observed). `aa` is the model's residue, so that a substitution makes the exon partial.
+    """
+
+    query, target = protein_sequence.upper(), model_sequence.upper()
+    positions = {}
+
+    if not query or not target:
+        return positions
+
+    alignment = _aligner().align(query, target)[0]
+
+    for (qs, qe), (ts, _te) in zip(*alignment.aligned):
+        for k in range(int(qe) - int(qs)):
+            p, q = int(qs) + k + 1, int(ts) + k + 1
+            positions[p] = {"asym": asym, "auth_asym": asym, "label_seq": q, "observed": True, "aa": target[q - 1]}
+
+    return positions
+
+
+def runs_from_positions(position_map):
+    """Contiguous runs (isoform position -> structure label_seq_id) of a position map."""
+
+    runs = []
+
+    for p in sorted(position_map):
+        m = position_map[p]
+        last = runs[-1] if runs else None
+        if (last and last["asym"] == m["asym"] and p == last["protein_end"] + 1
+                and m["label_seq"] == last["label_end"] + 1):
+            last["protein_end"], last["label_end"] = p, m["label_seq"]
+        else:
+            runs.append({"asym": m["asym"], "auth_asym": m["auth_asym"], "protein_start": p, "protein_end": p,
+                         "label_start": m["label_seq"], "label_end": m["label_seq"]})
+
+    return runs
+
+
+# ----------------------------------------------------------------------
+# End-to-end alignment of two isoforms (superposition mode 1)
+# ----------------------------------------------------------------------
+
+GLOBAL_ALIGNMENT = {"matrix": "BLOSUM62", "open": -10.0, "extend": -0.5}
+
+
+def global_alignment_pairs(sequence_a, sequence_b):
+    """Global (Needleman-Wunsch type, affine gaps) alignment of two protein sequences.
+
+    Returns the aligned position pairs (1-based, one in each sequence) and the alignment statistics.
+    """
+
+    from Bio.Align import PairwiseAligner, substitution_matrices
+
+    a, b = sequence_a.upper(), sequence_b.upper()
+    aligner = PairwiseAligner()
+    aligner.mode = "global"
+    aligner.substitution_matrix = substitution_matrices.load(GLOBAL_ALIGNMENT["matrix"])
+    aligner.open_gap_score = GLOBAL_ALIGNMENT["open"]
+    aligner.extend_gap_score = GLOBAL_ALIGNMENT["extend"]
+
+    pairs, identical = [], 0
+
+    if a and b:
+        alignment = aligner.align(a, b)[0]
+        for (a_start, a_end), (b_start, _b_end) in zip(*alignment.aligned):
+            for k in range(int(a_end) - int(a_start)):
+                i, j = int(a_start) + k + 1, int(b_start) + k + 1
+                pairs.append([i, j])
+                identical += a[i - 1] == b[j - 1]
+
+    return {
+        "pairs": pairs, "aligned": len(pairs), "identical": identical,
+        "identity": round(100.0 * identical / len(pairs), 2) if pairs else 0.0,
+        "length_a": len(a), "length_b": len(b),
+        "method": f"global alignment (Needleman-Wunsch with affine gaps), {GLOBAL_ALIGNMENT['matrix']}, "
+                  f"gap open {GLOBAL_ALIGNMENT['open']:g}, extend {GLOBAL_ALIGNMENT['extend']:g}",
+    }

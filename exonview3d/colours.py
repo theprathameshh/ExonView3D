@@ -66,3 +66,31 @@ def exon_colours(count):
         colours.append(colour)
 
     return colours
+
+
+def exon_sort_key(exon_id):
+    """Order of the exons of a gene: by ordinal position, then splice-site variant."""
+
+    fields = str(exon_id).split(".")
+
+    def number(text):
+        try:
+            return int(text)
+        except ValueError:
+            return 10 ** 6
+
+    if len(fields) != 6:
+        return (10 ** 6, "", 0, str(exon_id))
+
+    return (number(fields[3]), fields[4], number(fields[5]), str(exon_id))
+
+
+def gene_exon_colours(exon_ids):
+    """{exon id: colour} for every exon of a gene.
+
+    The colour belongs to the exon (EUID), not to its position inside an isoform, so the same exon has
+    the same colour in every isoform and in every loaded structure (needed to compare structures).
+    """
+
+    ordered = sorted(set(exon_ids), key=exon_sort_key)
+    return dict(zip(ordered, exon_colours(len(ordered))))

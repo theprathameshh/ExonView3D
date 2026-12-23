@@ -1,3 +1,6 @@
+from .ranking import transcript_sort_key
+
+
 def parse_transcript(gene_data, transcript):
 
     transcript_id = transcript["tId"]
@@ -198,6 +201,10 @@ def parse_gene(gene_data, strict=True):
             continue
 
         parsed_transcripts.append(parsed)
+
+    # NP_ (curated) isoforms before XP_ (predicted) ones, then by accession number
+    parsed_transcripts.sort(key=lambda t: transcript_sort_key(t["transcript_id"]))
+    skipped.sort(key=lambda t: transcript_sort_key(t["transcript_id"]))
 
     return {
         "gene_name": gene_data["name"],

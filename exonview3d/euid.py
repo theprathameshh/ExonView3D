@@ -12,7 +12,7 @@ GLOBAL_SCOPE = {
 PREVALENCE = {
     "G": "constitutive",
     "A": "alternate",
-    "F": "constitutive-like (present in all, with splice-site variants)",
+    "F": "facultative (present in all isoforms, with splice-site variants)",
 }
 SPLICE = {
     "0": "reference (anchor) exon",

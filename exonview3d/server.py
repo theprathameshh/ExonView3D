@@ -14,7 +14,7 @@ from importlib import resources
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
-from .errors import ExonViewError
+from .errors import InvalidInput, ExonViewError
 
 log = logging.getLogger("exonview3d.server")
 
@@ -30,6 +30,9 @@ ROUTE_V3_STRUCTURES = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/structu
 ROUTE_V3_EVALUATE = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/evaluate/?$")
 ROUTE_V3_DOMAINS = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/domains/?$")
 ROUTE_V3_SIFTS = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/sifts/?$")
+ROUTE_V3_ALIGN = re.compile(r"^/api/v3/align/?$")
+ROUTE_V3_ENACT_GENE = re.compile(r"^/api/v3/gene/([^/]+)/enact/?$")
+ROUTE_V3_ENACT_ISOFORM = re.compile(r"^/api/v3/gene/([^/]+)/isoform/([^/]+)/enact/?$")
 ROUTE_V3_SIFTS_PDB = re.compile(r"^/api/v3/sifts/([A-Za-z0-9]{4,12})/?$")
 ROUTE_V3_FILE = re.compile(r"^/api/v3/structure/(pdb|af)/([A-Za-z0-9_\-]+)\.cif$")
 
@@ -242,7 +245,7 @@ def make_handler(service, pipeline=None):
             match = ROUTE_V3_STRUCTURES.match(path)
             if match:
                 gene_id, tid = map(unquote, match.groups())
-                self._json(pipeline.structures(gene_id, tid, evaluate=q.get("evaluate")))
+                self._json(pipeline.structures(gene_id, tid, evaluate=q.get("evaluate"), best_only=q.get("full") != "1"))
                 return
 
             match = ROUTE_V3_EVALUATE.match(path)
@@ -278,6 +281,25 @@ def make_handler(service, pipeline=None):
                 self._json({"version": __version__, "data_dir": str(pipeline.data_dir)})
                 return
 
+            if ROUTE_V3_ALIGN.match(path):
+                for key in ("gene_a", "tid_a", "gene_b", "tid_b"):
+                    if not q.get(key):
+                        raise InvalidInput(f"Missing parameter '{key}'.")
+                self._json(pipeline.align_isoforms(q["gene_a"], q["tid_a"], q["gene_b"], q["tid_b"]))
+                return
+
+            match = ROUTE_V3_ENACT_ISOFORM.match(path)
+            if match:
+                gene_id, tid = map(unquote, match.groups())
+                self._enact(pipeline.enact_full(gene_id, tid), q, f"{gene_id}_{tid}")
+                return
+
+            match = ROUTE_V3_ENACT_GENE.match(path)
+            if match:
+                gene_id = unquote(match.group(1))
+                self._enact(pipeline.enact_full(gene_id), q, f"{gene_id}")
+                return
+
             match = ROUTE_V3_ISOFORM.match(path)
             if match:
                 gene_id, tid = map(unquote, match.groups())
@@ -293,6 +315,27 @@ def make_handler(service, pipeline=None):
                 return
 
             self._json({"error": {"code": "not_found", "message": "Unknown API endpoint."}}, 404)
+
+        def _enact(self, export, q, stem):
+            """The complete ENACTdb record: JSON (default; raw=0 leaves the untouched record out) or one TSV table."""
+
+            from .enact_export import tables
+
+            if q.get("format") == "tsv":
+                available = tables(export)
+                name = q.get("table", "exons")
+                if name not in available:
+                    raise InvalidInput(f"Unknown table '{name}'.", hint="Tables: " + ", ".join(available))
+                headers, rows = available[name]
+                text = "\n".join("\t".join("" if c is None else str(c) for c in row) for row in [headers] + rows) + "\n"
+                self._send(200, text.encode(), "text/tab-separated-values; charset=utf-8",
+                           {"Content-Disposition": f'attachment; filename="{stem}_{name}.tsv"'})
+                return
+
+            if q.get("raw") == "0":
+                export = {k: v for k, v in export.items() if k != "raw"}
+            extra = {"Content-Disposition": f'attachment; filename="{stem}_enactdb_full.json"'} if q.get("download") else None
+            self._send(200, json.dumps(export, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", extra)
 
         def _sifts(self, alignment, q):
 

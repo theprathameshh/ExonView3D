@@ -40,3 +40,9 @@ Run these in an empty folder; the data directory `./exonview3d_data` is created 
 * For the DNA-binding domain, which exons contribute residues (the canonical DNA-binding domain spans several exons), and
   how many of its residues are observed in the chosen PDB chain.
 * Isoforms that fail step 1 show how close the nearest UniProt isoform is, and are not coloured.
+
+## Test files for 1.0
+
+See `TESTING.md` in the repository root: `exonview3d verify TP53 --out tp53_verify` writes the report files from live data.
+`pfam_domain_gaf_NP_000537.3.txt` and `enactdb_exons_NP_000537.3.txt` in this folder come from the real ENACTdb record alone
+(no network, no structure); the G/A/F numbers in the first file were checked by hand against the exon ranges.

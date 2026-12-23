@@ -1,0 +1,236 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1640 1400" width="1640" height="1400" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/></marker></defs>
+<rect width="1640" height="1400" fill="#ffffff"/>
+<text x="24" y="34" font-size="22" font-weight="700" fill="#111">ExonView3D 1.0.0 - how information flows and where it comes from</text>
+<text x="24" y="56" font-size="12.5" fill="#4b5563">Worked example throughout: TP53 (NCBI Gene 7157), isoform NP_000537.3 (393 aa, 10 coding exons). Numbers 0-8 are the steps described in docs/ARCHITECTURE.md.</text>
+<text x="20" y="92" font-size="13" font-weight="700" fill="#111">A. External services (live data)</text>
+<line x1="20" y1="98" x2="350" y2="98" stroke="#d1d5db" stroke-width="1.5"/>
+<text x="366" y="92" font-size="13" font-weight="700" fill="#111">B. Download layer + local data store</text>
+<line x1="366" y1="98" x2="616" y2="98" stroke="#d1d5db" stroke-width="1.5"/>
+<text x="660" y="92" font-size="13" font-weight="700" fill="#111">C. Analysis steps (Python, exonview3d/)</text>
+<line x1="660" y1="98" x2="1100" y2="98" stroke="#d1d5db" stroke-width="1.5"/>
+<text x="1134" y="92" font-size="13" font-weight="700" fill="#111">D. Orchestrator</text>
+<line x1="1134" y1="98" x2="1344" y2="98" stroke="#d1d5db" stroke-width="1.5"/>
+<text x="1384" y="92" font-size="13" font-weight="700" fill="#111">E. Outputs / user interface</text>
+<line x1="1384" y1="98" x2="1620" y2="98" stroke="#d1d5db" stroke-width="1.5"/>
+<rect x="20" y="108" width="330" height="64" rx="10" fill="#fffbe6" stroke="#d4a900" stroke-width="1.6"/>
+<text x="32" y="130" font-size="13" font-weight="700" fill="#111">User input</text>
+<text x="32" y="149" font-size="11.5" fill="#374151">gene symbol or ID: TP53 or 7157 (CLI / search box)</text>
+<rect x="20" y="190" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="212" font-size="13.5" font-weight="700" fill="#111">NCBI Gene (E-utilities esearch)</text>
+<text x="32" y="231" font-size="11.5" fill="#374151">eutils.ncbi.nlm.nih.gov</text>
+<text x="32" y="246" font-size="11.5" fill="#374151">symbol "TP53" + organism  -&gt;  Gene ID 7157</text>
+<rect x="20" y="294" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="316" font-size="13.5" font-weight="700" fill="#111">ENACTdb</text>
+<text x="32" y="335" font-size="11.5" fill="#374151">www.iscbglab.in/enactdb/ncbid/7157</text>
+<text x="32" y="350" font-size="11.5" fill="#374151">15 RefSeq transcripts, 23 exon records,</text>
+<text x="32" y="365" font-size="11.5" fill="#374151">EUIDs, domains, secondary structure, disorder</text>
+<rect x="20" y="398" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="420" font-size="13.5" font-weight="700" fill="#111">UniProt REST</text>
+<text x="32" y="439" font-size="11.5" fill="#374151">rest.uniprot.org/uniprotkb</text>
+<text x="32" y="454" font-size="11.5" fill="#374151">canonical + isoform sequences of P04637</text>
+<rect x="20" y="502" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="524" font-size="13.5" font-weight="700" fill="#111">PDBe API  best_structures</text>
+<text x="32" y="543" font-size="11.5" fill="#374151">www.ebi.ac.uk/pdbe/api</text>
+<text x="32" y="558" font-size="11.5" fill="#374151">PDB entries / chains for P04637, method, resolution</text>
+<rect x="20" y="606" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="628" font-size="13.5" font-weight="700" fill="#111">SIFTS XML</text>
+<text x="32" y="647" font-size="11.5" fill="#374151">ftp.ebi.ac.uk/pub/databases/msd/sifts</text>
+<text x="32" y="662" font-size="11.5" fill="#374151">residue-level UniProt &lt;-&gt; PDB numbering</text>
+<rect x="20" y="710" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="732" font-size="13.5" font-weight="700" fill="#111">PDBe / RCSB mmCIF files</text>
+<text x="32" y="751" font-size="11.5" fill="#374151">ebi.ac.uk/pdbe/entry-files, files.rcsb.org</text>
+<text x="32" y="766" font-size="11.5" fill="#374151">atomic coordinates of the chosen entry</text>
+<rect x="20" y="814" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="836" font-size="13.5" font-weight="700" fill="#111">AlphaFold DB</text>
+<text x="32" y="855" font-size="11.5" fill="#374151">alphafold.ebi.ac.uk/api/prediction + files</text>
+<text x="32" y="870" font-size="11.5" fill="#374151">models AF-P04637-F1, -2-F1 ... -9-F1</text>
+<rect x="20" y="918" width="330" height="90" rx="10" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/>
+<text x="32" y="940" font-size="13.5" font-weight="700" fill="#111">TED and ECOD APIs</text>
+<text x="32" y="959" font-size="11.5" fill="#374151">ted.cathdb.info, prodata.swmed.edu/ecod</text>
+<text x="32" y="974" font-size="11.5" fill="#374151">structural domain boundaries</text>
+<rect x="366" y="190" width="250" height="922" rx="10" fill="#f1f2f5" stroke="#6b7280" stroke-width="1.6"/>
+<text x="378" y="212" font-size="13.5" font-weight="700" fill="#111">_http.py  +  datastore.py</text>
+<text x="378" y="231" font-size="11.5" fill="#374151">every response is stored once and reused:</text>
+<text x="378" y="246" font-size="11.5" fill="#374151"></text>
+<text x="378" y="261" font-size="11.5" fill="#374151">exonview3d_data/</text>
+<text x="378" y="276" font-size="11.5" fill="#374151">  manifest.jsonl  (time, URL, size, sha256)</text>
+<text x="378" y="291" font-size="11.5" fill="#374151">  api/&lt;service&gt;/   raw JSON / XML</text>
+<text x="378" y="306" font-size="11.5" fill="#374151">  structures/pdb/  mmCIF</text>
+<text x="378" y="321" font-size="11.5" fill="#374151">  structures/alphafold/</text>
+<text x="378" y="336" font-size="11.5" fill="#374151">  sifts/  fixed residue alignments</text>
+<text x="378" y="351" font-size="11.5" fill="#374151"></text>
+<text x="378" y="366" font-size="11.5" fill="#374151">--refresh  downloads again</text>
+<text x="378" y="381" font-size="11.5" fill="#374151">--offline  uses only these files</text>
+<text x="378" y="396" font-size="11.5" fill="#374151"></text>
+<text x="378" y="411" font-size="11.5" fill="#374151">Same input -&gt; same result;</text>
+<text x="378" y="426" font-size="11.5" fill="#374151">every number can be traced to a</text>
+<text x="378" y="441" font-size="11.5" fill="#374151">downloaded file.</text>
+<line x1="350" y1="235.0" x2="366" y2="235.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="339.0" x2="366" y2="339.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="443.0" x2="366" y2="443.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="547.0" x2="366" y2="547.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="651.0" x2="366" y2="651.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="755.0" x2="366" y2="755.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="859.0" x2="366" y2="859.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="350" y1="963.0" x2="366" y2="963.0" stroke="#3b6fd4" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="190" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="212" font-size="13.5" font-weight="700" fill="#111">Resolve gene</text>
+<text x="672" y="231" font-size="11.5" fill="#374151">enact_client.py  (NcbiGeneResolver)</text>
+<text x="672" y="246" font-size="11.5" fill="#374151">"TP53" -&gt; 7157</text>
+<circle cx="660" cy="190" r="13" fill="#2f9e57"/><text x="660" y="195" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">0</text>
+<line x1="616" y1="235.0" x2="660" y2="235.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="294" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="316" font-size="13.5" font-weight="700" fill="#111">Read ENACTdb record</text>
+<text x="672" y="335" font-size="11.5" fill="#374151">enact_client.py, exon_parser.py, euid.py</text>
+<text x="672" y="350" font-size="11.5" fill="#374151">10 coding exons of NP_000537.3, e.g.</text>
+<text x="672" y="365" font-size="11.5" fill="#374151">T.1.A.4.0.0 = residues 33-125</text>
+<circle cx="660" cy="294" r="13" fill="#2f9e57"/><text x="660" y="299" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<line x1="616" y1="339.0" x2="660" y2="339.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="398" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="420" font-size="13.5" font-weight="700" fill="#111">Step 1  RefSeq &lt;-&gt; UniProt isoform</text>
+<text x="672" y="439" font-size="11.5" fill="#374151">uniprot_client.py, mapping.align_stats</text>
+<text x="672" y="454" font-size="11.5" fill="#374151">pairwise alignment; pass = identity AND</text>
+<text x="672" y="469" font-size="11.5" fill="#374151">coverage 100 %</text>
+<circle cx="660" cy="398" r="13" fill="#2f9e57"/><text x="660" y="403" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<line x1="616" y1="443.0" x2="660" y2="443.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="502" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="524" font-size="13.5" font-weight="700" fill="#111">Step 2  UniProt -&gt; PDB chains</text>
+<text x="672" y="543" font-size="11.5" fill="#374151">pdbe_client.py, ranking.py</text>
+<text x="672" y="558" font-size="11.5" fill="#374151">dedupe (entry, chain); order X-ray, EM, NMR;</text>
+<text x="672" y="573" font-size="11.5" fill="#374151">NP_ before XP_ in every isoform list</text>
+<circle cx="660" cy="502" r="13" fill="#2f9e57"/><text x="660" y="507" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<line x1="616" y1="547.0" x2="660" y2="547.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="606" width="440" height="194" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="628" font-size="13.5" font-weight="700" fill="#111">Evaluate a structure -&gt; exon status</text>
+<text x="672" y="647" font-size="11.5" fill="#374151">sifts.py, pdb_structure.py, mapping.classify_exons</text>
+<text x="672" y="662" font-size="11.5" fill="#374151">SIFTS gives the residue numbers, no new alignment;</text>
+<text x="672" y="677" font-size="11.5" fill="#374151">exon = complete / partial / missing</text>
+<circle cx="660" cy="606" r="13" fill="#2f9e57"/><text x="660" y="611" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<line x1="616" y1="703.0" x2="660" y2="703.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="814" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="836" font-size="13.5" font-weight="700" fill="#111">Step 3  AlphaFold DB models</text>
+<text x="672" y="855" font-size="11.5" fill="#374151">alphafold_client.py, mapping.alignment_position_map</text>
+<text x="672" y="870" font-size="11.5" fill="#374151">identical model: residue n = residue n;</text>
+<text x="672" y="885" font-size="11.5" fill="#374151">other model: pairwise alignment (approximate)</text>
+<circle cx="660" cy="814" r="13" fill="#2f9e57"/><text x="660" y="819" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<line x1="616" y1="859.0" x2="660" y2="859.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="918" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="940" font-size="13.5" font-weight="700" fill="#111">Domains and G / A / F</text>
+<text x="672" y="959" font-size="11.5" fill="#374151">domains.py</text>
+<text x="672" y="974" font-size="11.5" fill="#374151">Pfam (ENACT) + TED + ECOD; per domain the exons</text>
+<text x="672" y="989" font-size="11.5" fill="#374151">that overlap it and counts of G, A, F / total</text>
+<circle cx="660" cy="918" r="13" fill="#2f9e57"/><text x="660" y="923" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+<line x1="616" y1="963.0" x2="660" y2="963.0" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="660" y="1022" width="440" height="90" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="672" y="1044" font-size="13.5" font-weight="700" fill="#111">7  Number checks and complete ENACT export</text>
+<text x="672" y="1063" font-size="11.5" fill="#374151">verify.py: every reported number is recomputed a second way</text>
+<text x="672" y="1078" font-size="11.5" fill="#374151">enact_export.py: every ENACT field, decoded, as JSON + 8 tables</text>
+<text x="672" y="1093" font-size="11.5" fill="#374151">(counts compared with ENACT's own exonscountAG / UTMRD)</text>
+<circle cx="660" cy="1022" r="13" fill="#2f9e57"/><text x="660" y="1027" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+<line x1="1060" y1="280" x2="1060" y2="294" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1060" y1="384" x2="1060" y2="398" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1060" y1="488" x2="1060" y2="502" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1060" y1="592" x2="1060" y2="606" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="1134" y="190" width="210" height="922" rx="10" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/>
+<text x="1146" y="212" font-size="14" font-weight="700" fill="#111">pipeline.py</text>
+<text x="1146" y="231" font-size="11.5" fill="#374151">MappingService</text>
+<text x="1146" y="246" font-size="11.5" fill="#374151"></text>
+<text x="1146" y="261" font-size="11.5" fill="#374151">gene_mapping()  steps 0-3</text>
+<text x="1146" y="276" font-size="11.5" fill="#374151">isoform_detail()</text>
+<text x="1146" y="291" font-size="11.5" fill="#374151">structures()</text>
+<text x="1146" y="306" font-size="11.5" fill="#374151">evaluate()</text>
+<text x="1146" y="321" font-size="11.5" fill="#374151">domains()</text>
+<text x="1146" y="336" font-size="11.5" fill="#374151">enact_full()</text>
+<text x="1146" y="351" font-size="11.5" fill="#374151">structure_file()</text>
+<text x="1146" y="366" font-size="11.5" fill="#374151"></text>
+<text x="1146" y="381" font-size="11.5" fill="#374151">verify.py checks are</text>
+<text x="1146" y="396" font-size="11.5" fill="#374151">attached to every result</text>
+<text x="1146" y="411" font-size="11.5" fill="#374151">("checks" in the JSON)</text>
+<line x1="1100" y1="235.0" x2="1134" y2="235.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="339.0" x2="1134" y2="339.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="443.0" x2="1134" y2="443.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="547.0" x2="1134" y2="547.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="703.0" x2="1134" y2="703.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="859.0" x2="1134" y2="859.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="963.0" x2="1134" y2="963.0" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="1100" y1="1067" x2="1134" y2="1067" stroke="#2f9e57" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="616" y1="1067" x2="660" y2="1067" stroke="#6b7280" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="1384" y="190" width="236" height="205" rx="10" fill="#f3ecfb" stroke="#8e5ea2" stroke-width="1.6"/>
+<text x="1396" y="212" font-size="13.5" font-weight="700" fill="#111">cli.py  (terminal)</text>
+<text x="1396" y="231" font-size="11.5" fill="#374151">exonview3d map TP53</text>
+<text x="1396" y="246" font-size="11.5" fill="#374151">exonview3d domains TP53</text>
+<text x="1396" y="261" font-size="11.5" fill="#374151">exonview3d enact TP53 --out DIR</text>
+<text x="1396" y="276" font-size="11.5" fill="#374151">exonview3d verify TP53 --out DIR</text>
+<text x="1396" y="291" font-size="11.5" fill="#374151">exonview3d sifts / gene / check / data</text>
+<text x="1396" y="306" font-size="11.5" fill="#374151"></text>
+<text x="1396" y="321" font-size="11.5" fill="#374151">text tables, TSV, JSON,</text>
+<text x="1396" y="336" font-size="11.5" fill="#374151">report.py formats them</text>
+<line x1="1344" y1="270" x2="1384" y2="270" stroke="#8e5ea2" stroke-width="1.8" marker-end="url(#a)"/>
+<text x="1364" y="262" font-size="10.5" fill="#8e5ea2" text-anchor="middle">calls</text>
+<rect x="1384" y="425" width="236" height="150" rx="10" fill="#f3ecfb" stroke="#8e5ea2" stroke-width="1.6"/>
+<text x="1396" y="447" font-size="13.5" font-weight="700" fill="#111">server.py  (http://127.0.0.1)</text>
+<text x="1396" y="466" font-size="11.5" fill="#374151">exonview3d serve</text>
+<text x="1396" y="481" font-size="11.5" fill="#374151">/api/v3/gene/&lt;id&gt;</text>
+<text x="1396" y="496" font-size="11.5" fill="#374151">/isoform/&lt;refseq&gt;  /structures</text>
+<text x="1396" y="511" font-size="11.5" fill="#374151">/evaluate  /domains  /enact</text>
+<text x="1396" y="526" font-size="11.5" fill="#374151">/structure/pdb|af/&lt;id&gt;.cif</text>
+<text x="1396" y="541" font-size="11.5" fill="#374151">serves molstar.js + panel</text>
+<line x1="1344" y1="490" x2="1384" y2="490" stroke="#8e5ea2" stroke-width="1.8" marker-end="url(#a)"/>
+<text x="1364" y="482" font-size="10.5" fill="#8e5ea2" text-anchor="middle">JSON</text>
+<rect x="1384" y="610" width="236" height="395" rx="10" fill="#fff3e6" stroke="#e07b39" stroke-width="1.6"/>
+<text x="1396" y="632" font-size="13.5" font-weight="700" fill="#111">Browser: Mol* v5.13.1</text>
+<text x="1396" y="651" font-size="11.5" fill="#374151">+ ExonView3D extension</text>
+<text x="1396" y="666" font-size="11.5" fill="#374151"></text>
+<text x="1396" y="681" font-size="11.5" fill="#374151">api.ts       calls /api/v3/*</text>
+<text x="1396" y="696" font-size="11.5" fill="#374151">panel.tsx    state and sections</text>
+<text x="1396" y="711" font-size="11.5" fill="#374151">scene.ts     Mol* layers: colour, dim,</text>
+<text x="1396" y="726" font-size="11.5" fill="#374151">             select, hide-guard, superpose</text>
+<text x="1396" y="741" font-size="11.5" fill="#374151">compare.ts   exon pairing, RMSD,</text>
+<text x="1396" y="756" font-size="11.5" fill="#374151">             presence matrix</text>
+<text x="1396" y="771" font-size="11.5" fill="#374151">ui-*.tsx     tables, tracks, ENACT</text>
+<text x="1396" y="786" font-size="11.5" fill="#374151"></text>
+<text x="1396" y="801" font-size="11.5" fill="#374151">3D structure coloured by exon;</text>
+<text x="1396" y="816" font-size="11.5" fill="#374151">click = select, rest fades;</text>
+<text x="1396" y="831" font-size="11.5" fill="#374151">Superpose = Mol* superpose()</text>
+<line x1="1502.0" y1="575" x2="1502.0" y2="610" stroke="#8e5ea2" stroke-width="1.8" marker-end="url(#a)"/>
+<text x="1524.0" y="598" font-size="10.5" fill="#8e5ea2" text-anchor="middle">HTTP</text>
+<text x="1392" y="1025" font-size="10.5" fill="#6b7280">mmCIF files take the same road:</text>
+<text x="1392" y="1039" font-size="10.5" fill="#6b7280">store -> server.py -> Mol*</text>
+<line x1="20" y1="1166" x2="1620" y2="1166" stroke="#d1d5db" stroke-width="1.5"/>
+<text x="20" y="1186" font-size="15" font-weight="700" fill="#111">How the program is built (done once, not per search)</text>
+<rect x="20" y="1200" width="290" height="110" rx="10" fill="#fafafa" stroke="#9ca3af" stroke-width="1.6"/>
+<text x="32" y="1222" font-size="13.5" font-weight="700" fill="#111">pyproject.toml</text>
+<text x="32" y="1241" font-size="11.5" fill="#374151">pip install -e .  creates the command</text>
+<text x="32" y="1256" font-size="11.5" fill="#374151">exonview3d = exonview3d.cli:main</text>
+<rect x="330" y="1200" width="290" height="110" rx="10" fill="#fafafa" stroke="#9ca3af" stroke-width="1.6"/>
+<text x="342" y="1222" font-size="13.5" font-weight="700" fill="#111">frontend/build.sh</text>
+<text x="342" y="1241" font-size="11.5" fill="#374151">clones Mol* v5.13.1 (GitHub), copies</text>
+<text x="342" y="1256" font-size="11.5" fill="#374151">frontend/extension/exonview3d into it,</text>
+<text x="342" y="1271" font-size="11.5" fill="#374151">patches extensions.ts + index.html,</text>
+<text x="342" y="1286" font-size="11.5" fill="#374151">tsc type-check, npm run build</text>
+<rect x="640" y="1200" width="290" height="110" rx="10" fill="#fafafa" stroke="#9ca3af" stroke-width="1.6"/>
+<text x="652" y="1222" font-size="13.5" font-weight="700" fill="#111">exonview3d/web/static/</text>
+<text x="652" y="1241" font-size="11.5" fill="#374151">molstar.js, molstar.css, index.html:</text>
+<text x="652" y="1256" font-size="11.5" fill="#374151">the built viewer, shipped inside the</text>
+<text x="652" y="1271" font-size="11.5" fill="#374151">Python package; server.py serves it</text>
+<rect x="950" y="1200" width="290" height="110" rx="10" fill="#fafafa" stroke="#9ca3af" stroke-width="1.6"/>
+<text x="962" y="1222" font-size="13.5" font-weight="700" fill="#111">tests + checks</text>
+<text x="962" y="1241" font-size="11.5" fill="#374151">pytest (real data only), pytest -m fabricated,</text>
+<text x="962" y="1256" font-size="11.5" fill="#374151">frontend/test.sh (pairing + Mol* superpose),</text>
+<text x="962" y="1271" font-size="11.5" fill="#374151">exonview3d verify TP53 (live data)</text>
+<rect x="1260" y="1200" width="290" height="110" rx="10" fill="#fafafa" stroke="#9ca3af" stroke-width="1.6"/>
+<text x="1272" y="1222" font-size="13.5" font-weight="700" fill="#111">tools/ + environment.yml</text>
+<text x="1272" y="1241" font-size="11.5" fill="#374151">make_logo_assets.py builds the logo files;</text>
+<text x="1272" y="1256" font-size="11.5" fill="#374151">environment.yml = conda environment;</text>
+<text x="1272" y="1271" font-size="11.5" fill="#374151">MANIFEST.in packs the static files</text>
+<line x1="310" y1="1255" x2="330" y2="1255" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="620" y1="1255" x2="640" y2="1255" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#a)"/>
+<line x1="930" y1="1255" x2="950" y2="1255" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#a)"/>
+<rect x="24" y="1340" width="22" height="16" rx="4" fill="#e8f1ff" stroke="#3b6fd4" stroke-width="1.6"/><text x="54" y="1353" font-size="12" fill="#374151">external service</text>
+<rect x="324" y="1340" width="22" height="16" rx="4" fill="#f1f2f5" stroke="#6b7280" stroke-width="1.6"/><text x="354" y="1353" font-size="12" fill="#374151">local cache</text>
+<rect x="624" y="1340" width="22" height="16" rx="4" fill="#e9f8ee" stroke="#2f9e57" stroke-width="1.6"/><text x="654" y="1353" font-size="12" fill="#374151">analysis step / orchestrator</text>
+<rect x="924" y="1340" width="22" height="16" rx="4" fill="#f3ecfb" stroke="#8e5ea2" stroke-width="1.6"/><text x="954" y="1353" font-size="12" fill="#374151">output / server</text>
+<rect x="1224" y="1340" width="22" height="16" rx="4" fill="#fff3e6" stroke="#e07b39" stroke-width="1.6"/><text x="1254" y="1353" font-size="12" fill="#374151">browser front end</text>
+<text x="24" y="1380" font-size="11.5" fill="#6b7280">Dashed or solid arrows show the direction of the data. Nothing is invented: every value on screen or in a file comes from one of the services in column A (kept in the local store) or is computed from them by the code named in column C.</text>
+</svg>

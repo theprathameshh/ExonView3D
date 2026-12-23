@@ -1,4 +1,6 @@
-# ExonView3D 0.4.0
+# ExonView3D 1.0.0
+
+![logo](exonview3d/assets/logo.png)
 
 Search a gene, map every RefSeq isoform to UniProt isoforms and PDB entries, colour the structure by exon, and see how
 exons form ECOD, TED and Pfam domains. Exon annotation comes from ENACTdb. The viewer is Mol* with the ExonView3D panel
@@ -8,8 +10,6 @@ on its left; everything it shows is also printed in the terminal.
 
     conda env create -f environment.yml && conda activate exonview3d     # or: python -m venv venv && source venv/bin/activate
     pip install -e .
-    echo 'export EXONVIEW3D_CA_BUNDLE=$PWD/ca.pem' >> ~/.bashrc   # run from same directory
-    source ~/.bashrc
     exonview3d check                           # is every service reachable?
     exonview3d serve                           # opens http://127.0.0.1:8765
     exonview3d serve --gene TP53               # search on start
@@ -17,10 +17,12 @@ on its left; everything it shows is also printed in the terminal.
     exonview3d map TP53 --isoform NP_000537.3  # stepwise mapping, structures, exon table (terminal)
     exonview3d domains TP53 --isoform NP_000537.3
     exonview3d sifts 1TUP --chain A            # the fixed SIFTS alignment
+    exonview3d enact TP53 --out tp53_enact     # everything ENACTdb provides, as JSON and tables
+    exonview3d verify TP53 --out tp53_verify   # whole pipeline on live data, every number checked, report files written
     exonview3d data                            # what is stored in the data directory
 
 Every command lists all its options with descriptions: `exonview3d <command> --help`.
-Behind a network that inspects TLS, add `--ca-bundle ca.pem` (or set `EXONVIEW3D_CA_BUNDLE`).
+Behind a network that inspects TLS, add `--ca-bundle combined-ca.pem` (or set `EXONVIEW3D_CA_BUNDLE`).
 
 ## The data directory
 
@@ -42,12 +44,15 @@ works offline (`--offline`); `--refresh` downloads again.
 | 0 | gene name or NCBI Gene ID, organism (Homo sapiens for now) | symbols are resolved through NCBI Gene; ENACTdb is queried by Gene ID |
 | 0 | ENACTdb record | RefSeq isoforms, exons (EUIDs), protein ranges, Pfam, disorder, secondary structure |
 | 1 | RefSeq isoform to UniProt isoform | pairwise global alignment against every isoform of the gene's UniProt entries (reviewed first). Pass only at **100 % identity and 100 % coverage**. The accession is shown as UniProt gives it (`P04637`, `P04637-2`), next to the RefSeq link UniProt declares itself. |
-| 2 | UniProt isoform to PDB | PDBe lists the entries; the residue alignment is the **fixed SIFTS alignment** (no alignment by ExonView3D). The best candidate (observed coverage, then identity, then resolution) is shown; all can be shown. |
-| 3 | AlphaFold DB | checked for isoforms that failed step 1 or have no PDB entry; coloured only on a 100 % / 100 % match |
+| 2 | UniProt isoform to PDB | PDBe lists the entries; the residue alignment is the **fixed SIFTS alignment** (no alignment by ExonView3D). Candidates are ordered **X-ray diffraction, then electron microscopy, then NMR**; inside a method by PDBe coverage, then resolution. The best usable candidate is shown; all can be shown. The chain count is the number of distinct (entry, chain) pairs, next to the number of entries and chains per method. |
+| 3 | AlphaFold DB | checked for **every** isoform. An identical model (100 % / 100 %) is coloured residue for residue; the closest other model is coloured through a pairwise alignment and marked approximate (≈). |
 | 4 | exon status | per exon on the chosen structure, from the SIFTS alignment |
 | 5 | domains | three tracks projected onto the isoform; exons that form each domain |
 
 Coverage counts against the longer of the two sequences, so 100 % / 100 % means identical sequences.
+
+Isoforms are listed **NP_ before XP_** (then by accession number) everywhere: the mapping table, prev / next, the terminal
+tables and the exports.
 
 ### Exon status
 
@@ -101,7 +106,9 @@ spans several. Domain names are inside the bars, and the tooltip lists the exons
 sequence*, *Zoom to selection*; drag to pan; Ctrl+wheel to zoom.
 
 The table *Domains and the exons that form them* gives the same information per domain (residues, exons with overlap, share
-observed in the structure). *Colour the 3D structure by* Exons / ECOD / TED / Pfam recolours the structure; clicking a
+observed in the structure) and the **G / A / F composition** of the domain: the number of constitutive (G), alternate (A) and
+facultative (F) exons (EUID block II), the total number of exons that have at least one residue in the domain, and the
+frequency of each class = count / total. G + A + F + other = total is checked for every domain. *Colour the 3D structure by* Exons / ECOD / TED / Pfam recolours the structure; clicking a
 domain selects its residues in 3D.
 
 **Where each track comes from.** Pfam, secondary structure and disorder come from the ENACTdb record. TED
@@ -127,6 +134,64 @@ The ExonView3D panel is on the left of the Mol* viewer (drag the divider to resi
   status, coverage, identity; `info` shows decoded EUID blocks, coordinates, inclusion frequency, disorder).
 * **Domains and the exons that form them** and **UniProt ↔ PDB alignment (SIFTS)** (view, choose the source, download TSV).
 * TSV export of the isoform mapping, exons and domains.
+
+## Superimpose tab (1.1)
+
+Pick two structures of two RefSeq isoforms (load more isoforms from the tab) and choose the method:
+**end to end** (global Needleman-Wunsch alignment of the two protein sequences, fit on all aligned residues observed in both structures)
+or **constitutive exons only** (fit on exons that both isoforms contain with the same exon identifier and that are G or F in ENACT;
+alternate exons are not used). The fit uses Mol*'s own `superpose`; the result card gives the RMSD of the fit, the number of C-alpha pairs and
+exons used, and the RMSD over all exons the structures share. The structure that is chosen second moves; the first stays in place.
+
+## Selecting exons, dimming, several structures
+
+* **Selection.** Click an exon (track, sequence or table) to select it, click again to deselect, click others to add; Shift+click
+  selects a range; *Clear selection*, *Select all*, *Invert*, *Zoom to selection*, *Reset view* and Esc are in the selection bar.
+* **Dimming.** While something is selected, everything else in the 3D view (other exons, grey residues, other chains, ligands) is
+  drawn at 12 % of its opacity.
+* **Colour by exons is the default** for every structure that is loaded. The same exon has the same colour in every isoform.
+* **Compare structures.** *+ add* in the Structures table (PDB or AlphaFold DB, any isoform) adds a structure to the scene; with
+  *keep structures…* switched on, choosing another isoform adds its structure as well. Residues are paired exon by exon (an exon has
+  one amino-acid sequence wherever it occurs), only residues observed in both structures are used, and *Superpose* fits C-alpha atoms
+  with Mol*'s own superposition routine on all shared exons or only on the selected exons. The table lists every exon of every loaded
+  isoform: complete / partial / not observed / not in this isoform, and the RMSD of each exon after the fit.
+
+## Everything ENACTdb provides
+
+`exonview3d enact TP53 --out DIR` (or the *ENACTdb record* section of the panel) writes `enactdb_full.json` (decoded, with the
+untouched record under `raw`) and tab-separated tables: `gene`, `domain_codes`, `transcripts`, `transcript_exon_regions` (every region,
+including UTR and intron-retention entries), `exons`, `exon_sequences_per_transcript`, `transcript_domains`,
+`transcript_secondary_structure`. Also served as `/api/v3/gene/<id>/enact` and `/api/v3/gene/<id>/isoform/<refseq>/enact`.
+
+## Number checks
+
+Every reported number is recomputed by a second route (`exonview3d/verify.py`) and the result is shown as *checks* in the panel and the
+terminal: exon status counts, residue totals, chain and entry counts, ordering, domain G/A/F counts and frequencies, and ENACTdb's own
+exon counts against the regions. `exonview3d verify TP53 --out DIR` runs everything on live data and writes the report files.
+
+## Verification status
+
+* `pytest` runs the tests that use **real data only** (the real ENACTdb TP53 record and real AlphaFold DB models in `tests/data`).
+  Tests that use fabricated UniProt / PDBe / SIFTS / structure responses are marked `fabricated`, are not run by default
+  (`pytest -m fabricated`) and are never to be reported as results. See `TESTING.md`.
+* `frontend/test.sh` tests the exon pairing, superposition and per-exon RMSD on two real AlphaFold DB models.
+* The extension compiles against Mol* v5.13.1 and the viewer bundle builds.
+* **Not tested here** (the build environment could not reach UniProt, PDBe, SIFTS, NCBI, AlphaFold DB, TED, ECOD or ENACTdb and had no
+  browser): live service calls and rendering in a real browser (colouring, dimming, selection, superposition on screen). Run
+  `exonview3d verify TP53` (see `TESTING.md`) and look at the viewer; send the output if anything looks wrong.
+
+## Previous verification status (0.4.0, kept for reference)
+
+* 81 automated tests pass (`pytest`): the whole pipeline on the real TP53 ENACTdb and AlphaFold records with fabricated
+  UniProt, PDBe, SIFTS, TED and ECOD responses, offline replay from the data directory, fixed SIFTS files, the command line,
+  and the web panel running in jsdom against the live server.
+* The extension compiles against Mol* v5.13.1 and the viewer bundle builds.
+* **Not tested here** (the build environment had no access to these services and no browser): live calls to UniProt, PDBe,
+  SIFTS, NCBI, AlphaFold DB, TED and ECOD, and rendering in a real browser. These rest on the documented formats: UniProt
+  RefSeq cross-references with `isoformId`; PDBe `best_structures` and `uniprot` mappings; the SIFTS XML
+  structure (`residue`, `crossRefDb`, `Not_Observed`); the TED summary (`chopping`); the ECOD API (`range` in
+  author numbering). Run `exonview3d check`, then `exonview3d map TP53 --isoform NP_000537.3`, and send the output if a step
+  or track looks wrong.
 
 ## Rebuilding the front end
 

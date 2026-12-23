@@ -1,4 +1,4 @@
-import { DomainResult, Evaluation, GeneMapping, IsoformDetail, SiftsResult, Structures } from './types';
+import { AlignResult, DomainResult, EnactExport, Evaluation, GeneMapping, IsoformDetail, SiftsResult, Structures } from './types';
 
 declare const window: any;
 
@@ -30,6 +30,8 @@ export const api = {
         get<GeneMapping>(`/api/v3/gene?q=${q(query)}&organism=${q(organism)}`),
     isoform: (gene: string, tid: string) =>
         get<IsoformDetail>(`/api/v3/gene/${q(gene)}/isoform/${q(tid)}`),
+    allStructures: (gene: string, tid: string) =>
+        get<Structures>(`/api/v3/gene/${q(gene)}/isoform/${q(tid)}/structures?full=1`),
     structures: (gene: string, tid: string, evaluate?: string) =>
         get<Structures>(`/api/v3/gene/${q(gene)}/isoform/${q(tid)}/structures` + (evaluate ? `?evaluate=${q(evaluate)}` : '')),
     domains: (gene: string, tid: string, source: string, id: string | null, chain: string | null) =>
@@ -41,6 +43,12 @@ export const api = {
     siftsUrl: (gene: string, tid: string, id: string, chain: string | null, source: string) =>
         `${base()}/api/v3/gene/${q(gene)}/isoform/${q(tid)}/sifts?id=${q(id)}&source=${q(source)}&format=tsv`
             + (chain ? `&chain=${q(chain)}` : ''),
+    align: (geneA: string, tidA: string, geneB: string, tidB: string) =>
+        get<AlignResult>(`/api/v3/align?gene_a=${q(geneA)}&tid_a=${q(tidA)}&gene_b=${q(geneB)}&tid_b=${q(tidB)}`),
+    enact: (gene: string, tid?: string) =>
+        get<EnactExport>(`/api/v3/gene/${q(gene)}/` + (tid ? `isoform/${q(tid)}/` : '') + 'enact?raw=0'),
+    enactUrl: (gene: string, tid: string | null, query: string) =>
+        `${base()}/api/v3/gene/${q(gene)}/` + (tid ? `isoform/${q(tid)}/` : '') + `enact?${query}`,
     info: () => get<{ version: string, data_dir: string }>('/api/v3/info'),
     evaluate: (gene: string, tid: string, source: string, id: string, chain: string | null) =>
         get<Evaluation>(`/api/v3/gene/${q(gene)}/isoform/${q(tid)}/evaluate?source=${q(source)}&id=${q(id)}`

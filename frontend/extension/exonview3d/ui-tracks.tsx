@@ -11,7 +11,7 @@ const LABEL = 78;           // width of the row labels (px)
 const PAD = 12;
 const HELIX = '#e0399a', STRAND = '#f2b705', DISORDER = '#6b6b6b';
 
-export interface Sel { exon: number | null, domain: string | null }
+export interface Sel { exons: number[], domain: string | null }
 export const domainKey = (source: string, id: string) => `${source}:${id}`;
 
 function rgba(hex: string, alpha: number): string {
@@ -85,9 +85,12 @@ export function TrackViewer(props: {
         setView(clamp(c - w / 2, c + w / 2));
     };
 
-    const activeExon = props.hover.exon ?? props.selected.exon;
+    // hovering shows one exon; otherwise every selected exon is active (multiple selection)
+    const activeExons = props.hover.exons.length ? props.hover.exons : props.selected.exons;
+    const activeSet = new Set(activeExons);
     const activeDomainKey = props.hover.domain ?? props.selected.domain;
-    const activeExonRec = activeExon !== null ? detail.exons[activeExon] : null;
+    const activeRecs = activeExons.map(i => detail.exons[i]).filter(Boolean);
+    const activeExonRec = activeRecs.length ? activeRecs[0] : null;
     const relations = props.domains ? props.domains.domains : [];
     const activeDomain: DomainRelation | undefined = activeDomainKey
         ? relations.find(d => domainKey(d.source, d.id) === activeDomainKey) : undefined;
@@ -99,9 +102,9 @@ export function TrackViewer(props: {
     }, [activeDomain]);
     const domainsOfActiveExon = useMemo(() => {
         const s = new Set<string>();
-        if (activeExonRec && props.domains) (props.domains.per_exon[activeExonRec.exon_id] || []).forEach(d => s.add(domainKey(d.source, d.id)));
+        if (props.domains) activeRecs.forEach(r => (props.domains!.per_exon[r.exon_id] || []).forEach(d => s.add(domainKey(d.source, d.id))));
         return s;
-    }, [activeExonRec, props.domains]);
+    }, [activeExons.join(','), props.domains]);
 
     // ---- rows -------------------------------------------------------------------------
     const rows: { key: string, label: string, h: number }[] = [
@@ -181,6 +184,10 @@ export function TrackViewer(props: {
             return `${activeDomain.source} ${activeDomain.label}: residues ${activeDomain.segments.map(s => s.join('-')).join(', ')} (${activeDomain.length} aa), ${activeDomain.relation}. Exons: ${parts || 'none'}.`
                 + (activeDomain.observed_percent !== null && activeDomain.observed_percent !== undefined ? ` ${activeDomain.observed_percent} % observed in the structure.` : '');
         }
+        if (activeRecs.length > 1) {
+            return `${activeRecs.length} exons selected: ` + activeRecs.map(r => `${r.euid.ordinal} (${r.protein_start}-${r.protein_end})`).join(', ')
+                + '. Click an exon to add or remove it; Shift+click selects a range.';
+        }
         if (activeExonRec) {
             const list = (props.domains && props.domains.per_exon[activeExonRec.exon_id]) || [];
             return `Exon ${activeExonRec.euid.ordinal} (${activeExonRec.exon_id}), residues ${activeExonRec.protein_start}-${activeExonRec.protein_end}: `
@@ -198,15 +205,15 @@ export function TrackViewer(props: {
     return <div className='ev3d-tv' ref={host}>
         <div className='ev3d-tv-bar'>
             <button onClick={() => setView({ s: 1, e: L + 1 })}>Zoom out</button>
-            <button onClick={() => zoomBy(2)}>−</button>
+            <button onClick={() => zoomBy(2)}>-</button>
             <button onClick={() => zoomBy(0.5)}>+</button>
             <button onClick={() => { const c = (view.s + view.e) / 2; const w = trackW / 9; setView(clamp(c - w / 2, c + w / 2)); }}>Zoom to sequence</button>
             <button disabled={activeExonRec === null && !activeDomain}
                 onClick={() => {
                     if (activeDomain) centreOn(activeDomain.segments[0][0], activeDomain.segments[activeDomain.segments.length - 1][1], 30);
-                    else if (activeExonRec) centreOn(activeExonRec.protein_start, activeExonRec.protein_end, 30);
+                    else if (activeRecs.length) centreOn(Math.min(...activeRecs.map(r => r.protein_start)), Math.max(...activeRecs.map(r => r.protein_end)), 30);
                 }}>Zoom to selection</button>
-            <span className='ev3d-dim'>{Math.round(view.s)}–{Math.min(L, Math.round(view.e - 1))} of {L}</span>
+            <span className='ev3d-dim'>{Math.round(view.s)}-{Math.min(L, Math.round(view.e - 1))} of {L}</span>
         </div>
         <svg width={width} height={H} className='ev3d-tv-svg'
             onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}>
@@ -242,7 +249,7 @@ export function TrackViewer(props: {
                     stroke='rgba(0,0,0,.28)' strokeDasharray='2 3' pointerEvents='none' /> : null)}
 
             {/* highlight bands */}
-            {activeExonRec && band(activeExonRec.protein_start, activeExonRec.protein_end, 'rgba(255,196,0,.22)', 'bx')}
+            {activeRecs.map(r => band(r.protein_start, r.protein_end, 'rgba(255,196,0,.22)', 'bx' + r.index))}
             {activeDomain && activeDomain.segments.map((s, i) => band(s[0], s[1], 'rgba(40,110,255,.17)', 'bd' + i))}
 
             {/* exons */}
@@ -250,14 +257,14 @@ export function TrackViewer(props: {
                 if (!visible(e.protein_start, e.protein_end + 1)) return null;
                 const [x0, x1] = clipX(e.protein_start, e.protein_end);
                 const w = x1 - x0;
-                const act = e.index === activeExon, rel = exonsOfActiveDomain.has(e.exon_id);
+                const act = activeSet.has(e.index), rel = exonsOfActiveDomain.has(e.exon_id);
                 return <g key={e.index} style={{ cursor: 'pointer' }} onClick={guard(() => props.onSelectExon(e.index))}
                     onMouseEnter={() => props.onHoverExon(e.index)} onMouseLeave={() => props.onHoverExon(null)}>
-                    <title>{`Exon ${e.euid.ordinal} · ${e.exon_id} · ${e.protein_start}-${e.protein_end} (${e.protein_length} aa)`}</title>
+                    <title>{`Exon ${e.euid.ordinal}, ${e.exon_id}, ${e.protein_start}-${e.protein_end} (${e.protein_length} aa)`}</title>
                     <rect x={x0} y={ypos.exons} width={Math.max(1, w - 1)} height={24} rx={2}
                         fill={rgba(e.colour, exonAlpha(e.index))} stroke={act || rel ? '#000' : 'rgba(0,0,0,.35)'} strokeWidth={act || rel ? 2 : 0.6} />
                     {w >= 16 && <text x={(x0 + x1) / 2} y={ypos.exons + 16} textAnchor='middle' className='ev3d-tv-exon'>
-                        {w >= 80 ? `${e.euid.ordinal} · ${e.exon_id}` : String(e.euid.ordinal)}</text>}
+                        {w >= 80 ? `${e.euid.ordinal}, ${e.exon_id}` : String(e.euid.ordinal)}</text>}
                 </g>;
             })}
 
@@ -278,7 +285,7 @@ export function TrackViewer(props: {
                 const track = props.domains ? props.domains.tracks[t] : null;
                 const yy = ypos[t];
                 if (!track || !track.domains.length) {
-                    const text = !props.domains ? '…' : track && track.status === 'error' ? `error: ${track.message}`
+                    const text = !props.domains ? '...' : track && track.status === 'error' ? `error: ${track.message}`
                         : track && track.status === 'not_applicable' ? track.message : 'no domains';
                     return <text key={t} x={LABEL + 6} y={yy + 12} className='ev3d-tv-none'><title>{track?.message || ''}</title>{text.slice(0, 90)}</text>;
                 }
@@ -288,8 +295,8 @@ export function TrackViewer(props: {
                         const key = domainKey(t, d.id);
                         const act = key === activeDomainKey, rel = domainsOfActiveExon.has(key);
                         const rel2 = relations.find(r => domainKey(r.source, r.id) === key);
-                        const tip = `${t} ${d.label} · ${d.segments.map(s => s.join('-')).join(', ')} (${d.length} aa)` +
-                            (rel2 ? ` · ${rel2.relation}: exons ${rel2.exons.map(p => {
+                        const tip = `${t} ${d.label}, ${d.segments.map(s => s.join('-')).join(', ')} (${d.length} aa)` +
+                            (rel2 ? `, ${rel2.relation}: exons ${rel2.exons.map(p => {
                                 const ex = detail.exons.find(e => e.exon_id === p.exon_id); return `${ex ? ex.euid.ordinal : '?'}${p.whole_exon ? '' : '*'}`;
                             }).join(' ')}` : '');
                         const segs = d.segments;
@@ -352,7 +359,7 @@ export function TrackViewer(props: {
             <span><i style={{ background: HELIX }} /> helix</span><span><i style={{ background: STRAND }} /> strand</span>
             <span><i style={{ background: DISORDER }} /> disorder (IUPred3)</span>
             {props.runs && <span><i style={{ background: '#2a8f4c' }} /> observed in structure</span>}
-            <span className='ev3d-dim'>dashed lines: exon boundaries · * = exon only partly in the domain</span>
+            <span className='ev3d-dim'>dashed lines: exon boundaries, * = exon only partly in the domain</span>
         </div>
     </div>;
 }

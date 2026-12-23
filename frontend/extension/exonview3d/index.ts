@@ -1,3 +1,4 @@
+import { AllStructuresSequenceView } from './ui-sequence';
 /**
  * ExonView3D: gene search, stepwise RefSeq -> UniProt -> PDBe/AlphaFold mapping and
  * exon-resolved colouring, docked next to the full Mol* viewer.
@@ -55,6 +56,8 @@ export const ExonView3D = PluginBehavior.create<{}>({
         private root: ReturnType<typeof createRoot> | null = null;
 
         register(): void {
+            const spec = this.ctx.spec as any;    // components belongs to the UI spec
+            spec.components = { ...spec.components, sequenceViewer: { ...spec.components?.sequenceViewer, view: AllStructuresSequenceView } };
             const mount = () => {
                 const dock = ensureDock();
                 if (!dock) return false;

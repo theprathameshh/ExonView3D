@@ -20,6 +20,7 @@ import re
 from Bio.Align import PairwiseAligner
 
 from .errors import ExonViewError
+from .euid import PREVALENCE, decode_euid
 from .uniprot_client import UniProtClient
 
 ECOD_API = ["https://prodata.swmed.edu/ecod/api/v1", "http://prodata.swmed.edu/ecod/api/v1"]
@@ -337,8 +338,46 @@ class DomainService:
 # Exons and domains
 # ----------------------------------------------------------------------
 
+def prevalence_of(exon_id):
+    """G / A / F (third EUID field) of an exon, or None when the EUID cannot be decoded."""
+
+    return decode_euid(exon_id).get("prevalence")
+
+
+def prevalence_summary(exon_ids):
+    """Counts and frequencies of the ENACT exon prevalence classes among `exon_ids`.
+
+    G = constitutive, A = alternate, F = facultative. total = number of exons;
+    frequency = count / total (None when total is 0). `other` collects any class that is not G, A or F,
+    so that G + A + F + other == total always holds.
+    """
+
+    counts = {key: 0 for key in PREVALENCE}
+    other = 0
+    for exon_id in exon_ids:
+        kind = prevalence_of(exon_id)
+        if kind in counts:
+            counts[kind] += 1
+        else:
+            other += 1
+
+    total = sum(counts.values()) + other
+
+    def freq(n):
+        return round(n / total, 4) if total else None
+
+    out = {"total": total, "other": other}
+    for key in PREVALENCE:
+        out[key] = {"count": counts[key], "frequency": freq(counts[key])}
+    return out
+
+
 def exon_domain_relations(tracks, exons):
-    """Which exons form each domain, and which domains each exon takes part in."""
+    """Which exons form each domain, and which domains each exon takes part in.
+
+    An exon "forms" a domain when at least one of its residues lies inside the domain; the G/A/F
+    summary of a domain is taken over exactly those exons (the number of exons is the denominator).
+    """
 
     owner = {}
     for e in exons:
@@ -377,6 +416,7 @@ def exon_domain_relations(tracks, exons):
             rows.append({"source": d["source"], "id": d["id"], "label": d["label"], "colour": d["colour"],
                          "segments": d["segments"], "length": d["length"], "relation": relation,
                          "exons": parts, "observed_residues": d.get("observed_residues"),
-                         "observed_percent": d.get("observed_percent")})
+                         "observed_percent": d.get("observed_percent"),
+                         "prevalence": prevalence_summary(p["exon_id"] for p in parts)})
 
     return {"domains": rows, "per_exon": per_exon}
